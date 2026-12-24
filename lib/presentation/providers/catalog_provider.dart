@@ -55,7 +55,9 @@ final catalogRepositoryProvider = Provider<CatalogRepository>((ref) {
   return CatalogRepository();
 });
 
-final catalogProvider = StateNotifierProvider<CatalogNotifier, CatalogState>((ref) {
+final catalogProvider = StateNotifierProvider<CatalogNotifier, CatalogState>((
+  ref,
+) {
   return CatalogNotifier(ref.read(catalogRepositoryProvider));
 });
 
@@ -68,7 +70,9 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
     debugPrint('[Catalog] fetchCatalog(force: $force) start');
     state = state.copyWith(loading: true, error: null);
     try {
-      final data = await _repo.fetchCatalog().timeout(const Duration(seconds: 20));
+      final data = await _repo.fetchCatalog().timeout(
+        const Duration(seconds: 20),
+      );
       state = state.copyWith(
         loading: false,
         goodsTypes: data.goodsTypes.map(_normalizeGoodsType).toList(),
@@ -90,21 +94,30 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
 
   Map<String, dynamic> _normalizeGoodsType(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
       'code': pick(raw, ['code', 'Code']),
       'name': pick(raw, ['name', 'Name']),
       'active': pick(raw, ['active', 'Active']) ?? true,
       'sort_order': pick(raw, ['sort_order', 'SortOrder']),
-      'automation_category': pick(raw, ['automation_category', 'AutomationCategory']),
-      'automation_plugin_id': pick(raw, ['automation_plugin_id', 'AutomationPluginID']),
-      'automation_instance_id': pick(raw, ['automation_instance_id', 'AutomationInstanceID']),
+      'automation_category': pick(raw, [
+        'automation_category',
+        'AutomationCategory',
+      ]),
+      'automation_plugin_id': int.tryParse(
+        '${pick(raw, ['automation_plugin_id', 'AutomationPluginID'])}',
+      ),
+      'automation_instance_id': int.tryParse(
+        '${pick(raw, ['automation_instance_id', 'AutomationInstanceID'])}',
+      ),
     };
   }
 
   Map<String, dynamic> _normalizeRegion(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
-      'goods_type_id': pick(raw, ['goods_type_id', 'GoodsTypeID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
+      'goods_type_id': int.tryParse(
+        '${pick(raw, ['goods_type_id', 'GoodsTypeID'])}',
+      ),
       'name': pick(raw, ['name', 'Name']),
       'code': pick(raw, ['code', 'Code']),
       'active': pick(raw, ['active', 'Active']) ?? true,
@@ -113,11 +126,13 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
 
   Map<String, dynamic> _normalizeLine(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
-      'goods_type_id': pick(raw, ['goods_type_id', 'GoodsTypeID']),
-      'region_id': pick(raw, ['region_id', 'RegionID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
+      'goods_type_id': int.tryParse(
+        '${pick(raw, ['goods_type_id', 'GoodsTypeID'])}',
+      ),
+      'region_id': int.tryParse('${pick(raw, ['region_id', 'RegionID'])}'),
       'name': pick(raw, ['name', 'Name', 'line_name', 'LineName']),
-      'line_id': pick(raw, ['line_id', 'LineID']),
+      'line_id': int.tryParse('${pick(raw, ['line_id', 'LineID'])}'),
       'unit_core': pick(raw, ['unit_core', 'UnitCore']),
       'unit_mem': pick(raw, ['unit_mem', 'UnitMem']),
       'unit_disk': pick(raw, ['unit_disk', 'UnitDisk']),
@@ -136,17 +151,22 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
       'add_bw_step': pick(raw, ['add_bw_step', 'AddBwStep']),
       'active': pick(raw, ['active', 'Active']) ?? true,
       'visible': pick(raw, ['visible', 'Visible']) ?? true,
-      'capacity_remaining': pick(raw, ['capacity_remaining', 'CapacityRemaining']),
+      'capacity_remaining': pick(raw, [
+        'capacity_remaining',
+        'CapacityRemaining',
+      ]),
       'sort_order': pick(raw, ['sort_order', 'SortOrder']),
     };
   }
 
   Map<String, dynamic> _normalizePlanGroup(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
-      'goods_type_id': pick(raw, ['goods_type_id', 'GoodsTypeID']),
-      'region_id': pick(raw, ['region_id', 'RegionID']),
-      'line_id': pick(raw, ['line_id', 'LineID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
+      'goods_type_id': int.tryParse(
+        '${pick(raw, ['goods_type_id', 'GoodsTypeID'])}',
+      ),
+      'region_id': int.tryParse('${pick(raw, ['region_id', 'RegionID'])}'),
+      'line_id': int.tryParse('${pick(raw, ['line_id', 'LineID'])}'),
       'name': pick(raw, ['name', 'Name', 'line_name', 'LineName']),
       'unit_core': pick(raw, ['unit_core', 'UnitCore']),
       'unit_mem': pick(raw, ['unit_mem', 'UnitMem']),
@@ -166,36 +186,52 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
       'add_bw_step': pick(raw, ['add_bw_step', 'AddBwStep']),
       'active': pick(raw, ['active', 'Active']) ?? true,
       'visible': pick(raw, ['visible', 'Visible']) ?? true,
-      'capacity_remaining': pick(raw, ['capacity_remaining', 'CapacityRemaining']),
+      'capacity_remaining': pick(raw, [
+        'capacity_remaining',
+        'CapacityRemaining',
+      ]),
     };
   }
 
   Map<String, dynamic> _normalizePackage(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
-      'goods_type_id': pick(raw, ['goods_type_id', 'GoodsTypeID']),
-      'product_id': pick(raw, ['product_id', 'ProductID']),
-      'plan_group_id': pick(raw, ['plan_group_id', 'PlanGroupID', 'planGroupId']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
+      'goods_type_id': int.tryParse(
+        '${pick(raw, ['goods_type_id', 'GoodsTypeID'])}',
+      ),
+      'product_id': int.tryParse('${pick(raw, ['product_id', 'ProductID'])}'),
+      'plan_group_id': int.tryParse(
+        '${pick(raw, ['plan_group_id', 'PlanGroupID', 'planGroupId'])}',
+      ),
       'name': pick(raw, ['name', 'Name']),
       'cores': pick(raw, ['cores', 'Cores', 'cpu', 'CPU']),
       'memory_gb': pick(raw, ['memory_gb', 'MemoryGB']),
       'disk_gb': pick(raw, ['disk_gb', 'DiskGB']),
-      'bandwidth_mbps': pick(raw, ['bandwidth_mbps', 'BandwidthMB', 'bandwidth']),
+      'bandwidth_mbps': pick(raw, [
+        'bandwidth_mbps',
+        'BandwidthMB',
+        'bandwidth',
+      ]),
       'cpu_model': pick(raw, ['cpu_model', 'CPUModel']),
       'monthly_price': pick(raw, ['monthly_price', 'Monthly', 'price_monthly']),
       'port_num': pick(raw, ['port_num', 'PortNum']),
       'active': pick(raw, ['active', 'Active']) ?? true,
       'visible': pick(raw, ['visible', 'Visible']) ?? true,
-      'capacity_remaining': pick(raw, ['capacity_remaining', 'CapacityRemaining']),
+      'capacity_remaining': pick(raw, [
+        'capacity_remaining',
+        'CapacityRemaining',
+      ]),
     };
   }
 
   Map<String, dynamic> _normalizeSystemImage(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
-      'line_id': pick(raw, ['line_id', 'LineID']),
-      'plan_group_id': pick(raw, ['plan_group_id', 'PlanGroupID']),
-      'image_id': pick(raw, ['image_id', 'ImageID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
+      'line_id': int.tryParse('${pick(raw, ['line_id', 'LineID'])}'),
+      'plan_group_id': int.tryParse(
+        '${pick(raw, ['plan_group_id', 'PlanGroupID'])}',
+      ),
+      'image_id': int.tryParse('${pick(raw, ['image_id', 'ImageID'])}'),
       'name': pick(raw, ['name', 'Name']),
       'type': pick(raw, ['type', 'Type']),
       'enabled': pick(raw, ['enabled', 'Enabled']) ?? true,
@@ -204,7 +240,7 @@ class CatalogNotifier extends StateNotifier<CatalogState> {
 
   Map<String, dynamic> _normalizeBillingCycle(Map<String, dynamic> raw) {
     return {
-      'id': pick(raw, ['id', 'ID']),
+      'id': int.tryParse('${pick(raw, ['id', 'ID'])}'),
       'name': pick(raw, ['name', 'Name']),
       'months': pick(raw, ['months', 'Months']),
       'multiplier': pick(raw, ['multiplier', 'Multiplier']),

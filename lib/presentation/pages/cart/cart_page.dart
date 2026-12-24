@@ -1,537 +1,508 @@
-﻿import 'package:flutter/material.dart';
+import '../../widgets/common/console_dialog.dart';
+import '../../widgets/common/console_header.dart';
+import '../../widgets/common/desk.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_strings.dart';
-import '../../../core/utils/money_formatter.dart';
-import '../../providers/catalog_provider.dart';
 import '../../providers/cart_provider.dart';
+import '../../providers/catalog_provider.dart';
 import '../../providers/order_provider.dart';
 import '../../providers/refresh_provider.dart';
-import '../../widgets/common/empty_state.dart';
+import '../../providers/wallet_provider.dart';
+import '../../widgets/common/console_panel.dart';
+import 'cart_editor.dart';
+import 'cart_line.dart';
 
-/// 购物车页面
 class CartPage extends ConsumerStatefulWidget {
   const CartPage({super.key});
-
   @override
   ConsumerState<CartPage> createState() => _CartPageState();
 }
 
 class _CartPageState extends ConsumerState<CartPage> {
-  ProviderSubscription<RefreshEvent?>? _refreshSub;
+  final _code = TextEditingController();
+  CartMap? _preview;
+  double? _balance;
+  bool _saving = false, _checking = false;
+  int _revision = 0;
+  String? _orderKey;
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() {
+    Future.microtask(() async {
+      if (!mounted) return;
       if (ref.read(catalogProvider).packages.isEmpty) {
         ref.read(catalogProvider.notifier).fetchCatalog();
       }
-      ref.read(cartProvider.notifier).fetchCart();
-    });
-    _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (_, next) {
-      if (next?.route == '/console/cart') {
-        ref.read(cartProvider.notifier).fetchCart(force: true);
+      _refresh();
+      try {
+        final data = await ref.read(walletRepositoryProvider).getWallet();
+        final value = double.tryParse('${(data['wallet'] ?? data)['balance']}');
+        if (mounted) setState(() => _balance = value);
+      } catch (_) {
+        /* Balance is optional for checkout. */
       }
     });
   }
 
   @override
   void dispose() {
-    _refreshSub?.close();
+    _code.dispose();
     super.dispose();
   }
 
+  void _invalidate() {
+    _revision++;
+    _preview = null;
+    _orderKey = null;
+  }
+
+  bool get _busy => _saving || ref.read(cartProvider).loading;
+  void _notify(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_busy) return;
+    setState(_invalidate);
+    await ref.read(cartProvider.notifier).fetchCart(force: true);
+  }
+
+  Future<void> _apply() async {
+    if (_busy || _checking) return;
+    final code = _code.text.trim();
+    if (code.isEmpty) {
+      _notify('请先输入优惠码');
+      return;
+    }
+    final revision = _revision;
+    setState(() {
+      _checking = true;
+      _preview = null;
+    });
+    try {
+      final response = await ref.read(orderRepositoryProvider).previewCoupon({
+        'coupon_code': code,
+      });
+      if (!mounted || revision != _revision) return;
+      setState(() => _preview = response);
+      _notify('优惠码已应用');
+    } catch (e) {
+      if (mounted && revision == _revision) _notify('优惠码应用失败，$e');
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    final cart = ref.read(cartProvider);
+    if (_busy || _checking || cart.items.isEmpty || cart.error != null) return;
+    setState(() => _saving = true);
+    try {
+      final response = await ref
+          .read(orderRepositoryProvider)
+          .createOrderFromCart(
+            idempotencyKey: _orderKey ??=
+                'order-${DateTime.now().microsecondsSinceEpoch}',
+            couponCode: _code.text.trim(),
+          );
+      if (!mounted) return;
+      final order = response['order'] ?? response;
+      final id = order['id'] ?? order['ID'] ?? response['order_id'];
+      ref.read(cartProvider.notifier).fetchCart(force: true);
+      _notify('订单已创建');
+      context.go(id == null ? '/console/orders' : '/console/orders/$id');
+    } catch (e) {
+      _notify('提交失败，$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _change(
+    CartLine row,
+    CartMap? changes, {
+    bool editing = false,
+  }) async {
+    if (_busy) return;
+    setState(() {
+      _saving = true;
+      _invalidate();
+    });
+    final cart = ref.read(cartProvider.notifier);
+    try {
+      if (changes == null) {
+        await cart.removeItem(row.id);
+      } else {
+        await cart.updateItem(row.id, changes);
+      }
+    } catch (e) {
+      if (editing) rethrow;
+      if (mounted) await cart.fetchCart(force: true);
+      _notify('更新失败，$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _remove(CartLine row) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ConsoleDialog(
+        title: '移除商品',
+        cancel: '取消',
+        confirm: '确定',
+        onSubmit: () => Navigator.pop(ctx, true),
+        children: [Text('确定要移除这个商品吗？')],
+      ),
+    );
+    if (mounted && ok == true) await _change(row, null);
+  }
+
+  Widget _link(String label, VoidCallback? onTap) => TextButton(
+    style: TextButton.styleFrom(
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(0, 36),
+      visualDensity: VisualDensity.standard,
+    ),
+    onPressed: onTap,
+    child: Text(label, style: const TextStyle(fontSize: 14)),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final cartState = ref.watch(cartProvider);
+    ref.listen(pageRefreshProvider, (_, event) {
+      if (event?.route == '/console/cart') _refresh();
+    });
+    final cart = ref.watch(cartProvider);
     final catalog = ref.watch(catalogProvider);
-    final items = cartState.items;
-
+    final rows = cart.items.map((item) => CartLine(item, catalog)).toList();
+    final count = rows.fold(0, (n, row) => n + row.quantity);
+    final subtotal = rows.fold(0, (n, row) => n + row.cents) / 100;
+    final total = _preview?['final_total'] == null
+        ? subtotal
+        : decimal(_preview!['final_total']);
+    final busy = _saving || cart.loading;
+    void buy() => context.go('/console/buy');
     return Scaffold(
       body: RefreshIndicator(
-        onRefresh: () => ref.read(cartProvider.notifier).fetchCart(force: true),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 1024;
-            return SingleChildScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.all(isWide ? 24 : 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        onRefresh: _refresh,
+        child: DeskList(
+          header: const ConsoleHeader('购物车'),
+          padding: const EdgeInsets.all(12),
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            ConsolePanel(
+              title: '已选配置',
+              action: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  _buildHeader(
-                    itemCount: items.length,
-                    loading: cartState.loading,
-                    onRefresh: () => ref.read(cartProvider.notifier).fetchCart(force: true),
-                  ),
-                  const SizedBox(height: 16),
-                  if (cartState.loading && items.isEmpty)
-                    const Center(child: CircularProgressIndicator())
-                  else if (items.isEmpty)
-                    EmptyState(
-                      message: AppStrings.cartEmpty,
-                      icon: Icons.shopping_cart_outlined,
-                      actionLabel: AppStrings.vpsBuy,
-                      onAction: () => context.go('/console/buy'),
-                    )
-                  else if (isWide)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: _buildItemsList(context, ref, items, catalog)),
-                        const SizedBox(width: 24),
-                        SizedBox(
-                          width: 340,
-                          child: _buildSummaryCard(context, ref, items),
-                        ),
-                      ],
-                    )
-                  else
-                    Column(
-                      children: [
-                        _buildItemsList(context, ref, items, catalog),
-                        const SizedBox(height: 16),
-                        _buildSummaryCard(context, ref, items),
-                      ],
-                    ),
+                  _link('刷新', busy ? null : _refresh),
+                  const SizedBox(width: 14),
+                  _link('继续选购', buy),
                 ],
               ),
-            );
-          },
+              child: cart.error != null
+                  ? _empty('购物车加载失败', _link('重试', _refresh))
+                  : rows.isEmpty
+                  ? cart.loading
+                        ? _empty('正在加载购物车…', null)
+                        : _empty('购物车为空', _link('选购云服务器', buy))
+                  : LayoutBuilder(
+                      builder: (context, box) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (box.maxWidth < 690)
+                            for (final row in rows) _mobileRow(row, busy)
+                          else
+                            Table(
+                              columnWidths: const {
+                                0: FlexColumnWidth(2),
+                                1: FlexColumnWidth(1.35),
+                                4: FixedColumnWidth(82),
+                                6: FixedColumnWidth(134),
+                              },
+                              defaultVerticalAlignment:
+                                  TableCellVerticalAlignment.middle,
+                              border: TableBorder(
+                                horizontalInside: BorderSide(
+                                  color: Theme.of(context).dividerColor,
+                                ),
+                              ),
+                              children: [
+                                TableRow(
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
+                                      context,
+                                    ).scaffoldBackgroundColor,
+                                  ),
+                                  children: [
+                                    for (final label in [
+                                      '套餐',
+                                      '地域 / 线路',
+                                      '系统镜像',
+                                      '时长',
+                                      '数量',
+                                      '小计',
+                                      '操作',
+                                    ])
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 12,
+                                        ),
+                                        child: Text(label),
+                                      ),
+                                  ],
+                                ),
+                                for (final row in rows)
+                                  TableRow(
+                                    children: [
+                                      for (final cell in _cells(row, busy))
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 14,
+                                          ),
+                                          child: cell,
+                                        ),
+                                    ],
+                                  ),
+                              ],
+                            ),
+                          const SizedBox(height: 20),
+                          _coupon(busy),
+                          const SizedBox(height: 20),
+                          const Divider(),
+                          const SizedBox(height: 15),
+                          Row(
+                            children: [
+                              Expanded(child: Text('合计 $count 台')),
+                              if (_balance != null)
+                                Text(
+                                  '可用余额 ${money(_balance!)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      money(total),
+                                      style: const TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.warning,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.standard,
+                                  minimumSize: const Size(96, 42),
+                                ),
+                                onPressed: busy || _checking ? null : _submit,
+                                child: const Text('提交订单'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildHeader({
-    required int itemCount,
-    required bool loading,
-    required VoidCallback onRefresh,
-  }) {
-    return Row(
+  Widget _empty(String text, Widget? link) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 64),
+    child: Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 14,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                AppStrings.shoppingCart,
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '$itemCount 件商品',
-                style: const TextStyle(fontSize: 13, color: AppColors.gray500),
-              ),
-            ],
+        Text(
+          text,
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
-        TextButton.icon(
-          onPressed: loading ? null : onRefresh,
-          icon: loading
-              ? const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.refresh),
-          label: const Text(AppStrings.refresh),
+        ?link,
+      ],
+    ),
+  );
+
+  List<Widget> _cells(CartLine row, bool busy) {
+    final secondary = TextStyle(
+      fontSize: 12,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return [
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            row.name,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          if (row.package != null)
+            Text(row.description, style: secondary.copyWith(height: 1.55)),
+        ],
+      ),
+      Text(row.location, style: secondary, textAlign: TextAlign.right),
+      Text(row.os, style: secondary),
+      Text('${row.months} 个月', style: secondary, textAlign: TextAlign.right),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: 78,
+          height: 40,
+          child: DropdownButtonFormField<int>(
+            key: ValueKey((row.id, row.quantity, _saving)),
+            initialValue: row.quantity,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            ),
+            items: [
+              for (int n = 1; n <= 99; n++)
+                DropdownMenuItem(
+                  value: n,
+                  child: Text('$n 台', style: const TextStyle(fontSize: 13)),
+                ),
+            ],
+            onChanged: busy
+                ? null
+                : (v) {
+                    if (v != null && v != row.quantity) {
+                      _change(row, {'qty': v, 'spec': row.spec});
+                    }
+                  },
+          ),
         ),
+      ),
+      Text(
+        money(row.cents / 100),
+        textAlign: TextAlign.right,
+        style: const TextStyle(
+          color: AppColors.warning,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      Wrap(
+        spacing: 12,
+        children: [
+          _link(
+            '修改配置',
+            busy || row.package == null || row.line == null
+                ? null
+                : () => showDialog<void>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) => CartEditor(
+                      row: row,
+                      save: (changes) => _change(row, changes, editing: true),
+                    ),
+                  ),
+          ),
+          _link('移除', busy ? null : () => _remove(row)),
+        ],
+      ),
+    ];
+  }
+
+  Widget _mobileRow(CartLine row, bool busy) {
+    final cells = _cells(row, busy);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(),
+        const SizedBox(height: 14),
+        for (int i = 0; i < 6; i += 2) ...[
+          Row(
+            children: [
+              Expanded(flex: 66, child: cells[i]),
+              const SizedBox(width: 10),
+              Expanded(flex: 34, child: cells[i + 1]),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
+        cells.last,
+        const SizedBox(height: 14),
       ],
     );
   }
 
-  Widget _buildItemsList(
-    BuildContext context,
-    WidgetRef ref,
-    List<Map<String, dynamic>> items,
-    CatalogState catalog,
-  ) {
-    return Column(
-      children: List.generate(items.length, (index) {
-        final item = items[index];
-        final pkg = _findPackage(catalog.packages, item['package_id']);
-        final system = _findSystemImage(catalog.systemImages, item['system_id']);
-        return Container(
-          margin: const EdgeInsets.only(bottom: 16),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppColors.darkSurface.withOpacity(0.7),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.gray700.withOpacity(0.5)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.desktop_windows, color: AppColors.primary),
+  Widget _coupon(bool busy) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('优惠码', style: TextStyle(fontWeight: FontWeight.w500)),
+      const SizedBox(height: 10),
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _code,
+                maxLength: 64,
+                enabled: !busy,
+                onChanged: (_) => setState(_invalidate),
+                onSubmitted: (_) => _apply(),
+                decoration: const InputDecoration(
+                  hintText: '可选，输入优惠码',
+                  hintStyle: TextStyle(fontSize: 14),
+                  counterText: '',
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          pkg?['name']?.toString() ?? '套餐 #${item['package_id']}',
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'ID: ${item['package_id'] ?? '-'}',
-                          style: const TextStyle(fontSize: 12, color: AppColors.gray500),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, color: AppColors.danger),
-                    onPressed: () => _confirmRemove(context, ref, item['id']),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Icon(Icons.code, size: 16, color: AppColors.gray400),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      system?['name']?.toString() ?? '系统 #${item['system_id'] ?? '-'}',
-                      style: const TextStyle(fontSize: 13, color: AppColors.gray300),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _buildSpecChip('CPU', '${_getCpu(item, pkg)} 核', AppColors.primary),
-                  _buildSpecChip('内存', '${_getMemory(item, pkg)}G', AppColors.success),
-                  _buildSpecChip('磁盘', '${_getDisk(item, pkg)}G', AppColors.info),
-                  _buildSpecChip('带宽', '${_getBandwidth(item, pkg)}M', AppColors.warning),
-                  _buildSpecChip('周期', _getDuration(item), AppColors.gray400),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  _buildQtyStepper(
-                    value: _getQty(item),
-                    onChanged: (v) => _updateQty(ref, item, v),
-                  ),
-                  const Spacer(),
-                  Text(
-                    MoneyFormatter.format(_itemTotal(item)),
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      }),
-    );
-  }
-
-  Widget _buildSpecChip(String label, String value, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: AppColors.gray800.withOpacity(0.7),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.gray700.withOpacity(0.5)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            '$label $value',
-            style: const TextStyle(fontSize: 12, color: AppColors.gray200),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQtyStepper({
-    required int value,
-    required ValueChanged<int> onChanged,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.darkSurface.withOpacity(0.6),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.gray700.withOpacity(0.5)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.remove, size: 18),
-            onPressed: value > 1 ? () => onChanged(value - 1) : null,
-          ),
-          Text(
-            '$value',
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          IconButton(
-            icon: const Icon(Icons.add, size: 18),
-            onPressed: value < 99 ? () => onChanged(value + 1) : null,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryCard(BuildContext context, WidgetRef ref, List<Map<String, dynamic>> items) {
-    final total = _calcTotal(items);
-    final totalItems = _totalQty(items);
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.darkSurface.withOpacity(0.85),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.gray700.withOpacity(0.5)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            blurRadius: 12,
-            offset: const Offset(0, 6),
-          )
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.receipt_long, color: AppColors.primary),
-              SizedBox(width: 8),
-              Text(
-                '订单摘要',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _buildSummaryRow('商品数量', '$totalItems'),
-          _buildSummaryRow('小计', MoneyFormatter.format(total)),
-          const Divider(height: 24, color: AppColors.gray700),
-          _buildSummaryRow(
-            '总计',
-            MoneyFormatter.format(total),
-            valueStyle: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: AppColors.primary,
-            ),
-          ),
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
-            onPressed: () => _checkout(context, ref),
-            icon: const Icon(Icons.check_circle_outline),
-            label: const Text('立即下单'),
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              backgroundColor: AppColors.primary,
-              shape: const StadiumBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.gray800.withOpacity(0.7),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.verified_user_outlined, size: 14, color: AppColors.success),
-                SizedBox(width: 6),
-                Text(
-                  '安全支付 · 即时开通',
-                  style: TextStyle(fontSize: 12, color: AppColors.gray300),
                 ),
-              ],
+              ),
             ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(58, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+              ),
+              onPressed: busy || _checking ? null : _apply,
+              child: Text(_checking ? '验证中' : '使用'),
+            ),
+          ],
+        ),
+      ),
+      if (_preview case final p?)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            "原价 ${money(decimal(p['original_total']))}　优惠 ${money(decimal(p['discount']))}　应付 ${money(decimal(p['final_total']))}",
+            style: const TextStyle(fontSize: 12),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryRow(String label, String value, {TextStyle? valueStyle}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Text(label, style: const TextStyle(color: AppColors.gray400)),
-          const Spacer(),
-          Text(value, style: valueStyle ?? const TextStyle(fontWeight: FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-
-  Map<String, dynamic>? _findPackage(List<Map<String, dynamic>> packages, dynamic id) {
-    if (id == null) return null;
-    for (final pkg in packages) {
-      if ('${pkg['id']}' == '$id') return pkg;
-    }
-    return null;
-  }
-
-  Map<String, dynamic>? _findSystemImage(List<Map<String, dynamic>> images, dynamic id) {
-    if (id == null) return null;
-    for (final img in images) {
-      if ('${img['id']}' == '$id') return img;
-    }
-    return null;
-  }
-
-  Map<String, dynamic> _specOf(Map<String, dynamic> item) {
-    final spec = item['spec'];
-    if (spec is Map) {
-      return Map<String, dynamic>.from(spec);
-    }
-    return const {};
-  }
-
-  int _getCpu(Map<String, dynamic> item, Map<String, dynamic>? pkg) {
-    final base = int.tryParse('${pkg?['cores'] ?? pkg?['cpu'] ?? 0}') ?? 0;
-    final add = int.tryParse('${_specOf(item)['add_cores'] ?? 0}') ?? 0;
-    return base + add;
-  }
-
-  int _getMemory(Map<String, dynamic> item, Map<String, dynamic>? pkg) {
-    final base = int.tryParse('${pkg?['memory_gb'] ?? 0}') ?? 0;
-    final add = int.tryParse('${_specOf(item)['add_mem_gb'] ?? 0}') ?? 0;
-    return base + add;
-  }
-
-  int _getDisk(Map<String, dynamic> item, Map<String, dynamic>? pkg) {
-    final base = int.tryParse('${pkg?['disk_gb'] ?? 0}') ?? 0;
-    final add = int.tryParse('${_specOf(item)['add_disk_gb'] ?? 0}') ?? 0;
-    return base + add;
-  }
-
-  int _getBandwidth(Map<String, dynamic> item, Map<String, dynamic>? pkg) {
-    final base = int.tryParse('${pkg?['bandwidth_mbps'] ?? 0}') ?? 0;
-    final add = int.tryParse('${_specOf(item)['add_bw_mbps'] ?? 0}') ?? 0;
-    return base + add;
-  }
-
-  String _getDuration(Map<String, dynamic> item) {
-    final spec = _specOf(item);
-    if (spec['duration_months'] != null) {
-      return '${spec['duration_months']}个月';
-    }
-    if (spec['cycle_qty'] != null) {
-      return '周期 ${spec['cycle_qty']}';
-    }
-    return '-';
-  }
-
-  int _getQty(Map<String, dynamic> item) {
-    return int.tryParse('${item['qty'] ?? item['quantity'] ?? 1}') ?? 1;
-  }
-
-  double _itemTotal(Map<String, dynamic> item) {
-    final price = double.tryParse('${item['amount'] ?? item['price'] ?? 0}') ?? 0;
-    return price * _getQty(item);
-  }
-
-  int _totalQty(List<Map<String, dynamic>> items) {
-    var sum = 0;
-    for (final item in items) {
-      sum += _getQty(item);
-    }
-    return sum;
-  }
-
-  Future<void> _confirmRemove(BuildContext context, WidgetRef ref, dynamic id) async {
-    if (id == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('移除商品'),
-        content: const Text('确定要从购物车移除该商品吗？'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('移除')),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await ref.read(cartProvider.notifier).removeItem(int.parse('$id'));
-    }
-  }
-
-  double _calcTotal(List<Map<String, dynamic>> items) {
-    double total = 0;
-    for (final item in items) {
-      final price = double.tryParse('${item['price'] ?? item['amount'] ?? 0}') ?? 0;
-      final qty = int.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1;
-      total += price * qty;
-    }
-    return total;
-  }
-
-  Future<void> _checkout(BuildContext context, WidgetRef ref) async {
-    try {
-      final orderRepo = ref.read(orderRepositoryProvider);
-      final res = await orderRepo.createOrderFromCart();
-      final orderId = res['order']?['id'] ?? res['id'] ?? res['order_id'];
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('订单创建成功')),
-        );
-        if (orderId != null) {
-          context.go('/console/orders/$orderId');
-        }
-      }
-      await ref.read(cartProvider.notifier).fetchCart();
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
-        );
-      }
-    }
-  }
-
-  Future<void> _updateQty(WidgetRef ref, Map<String, dynamic> item, int qty) async {
-    final id = item['id'];
-    if (id == null) return;
-    await ref.read(cartProvider.notifier).updateItem(
-      int.parse('$id'),
-      {
-        'spec': item['spec'],
-        'qty': qty,
-      },
-    );
-  }
+        ),
+    ],
+  );
 }

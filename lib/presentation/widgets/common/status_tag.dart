@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../../../core/constants/app_colors.dart';
 
 /// 状态标签组件
@@ -75,6 +76,7 @@ class StatusTag extends StatelessWidget {
         bgColor = AppColors.orderPending.withValues(alpha: 0.1);
         textColor = AppColors.orderPending;
         break;
+      case 'approved':
       case 'active':
         bgColor = AppColors.orderPaid.withValues(alpha: 0.1);
         textColor = AppColors.orderPaid;
@@ -120,12 +122,27 @@ class StatusTag extends StatelessWidget {
     );
   }
 
+  factory StatusTag.ticket(String status) {
+    final (title, color) = switch (status) {
+      "open" => ("已提交", AppColors.primary),
+      "waiting_user" => ("待我回复", AppColors.warning),
+      "waiting_admin" => ("待客服回复", AppColors.success),
+      "closed" => ("已关闭", AppColors.gray500),
+      _ => ("待处理", AppColors.gray500),
+    };
+    return StatusTag(
+      text: title,
+      textColor: color,
+      backgroundColor: color.withValues(alpha: .09),
+    );
+  }
+
   static String _getVpsStatusText(String? status) {
     switch (status?.toLowerCase()) {
       case 'running':
         return '运行中';
       case 'stopped':
-        return '关机';
+        return '已关机';
       case 'pending':
       case 'provisioning':
         return '创建中';
@@ -134,7 +151,7 @@ class StatusTag extends StatelessWidget {
       case 'reinstall_failed':
         return '重装失败';
       case 'locked':
-        return '锁定';
+        return '已锁定';
       case 'deleting':
         return '删除中';
       case 'failed':
@@ -150,15 +167,21 @@ class StatusTag extends StatelessWidget {
   static String _getOrderStatusText(String? status) {
     switch (status?.toLowerCase()) {
       case 'pending_payment':
-        return '等待支付';
+        return '待支付';
       case 'provisioning':
         return '开通中';
       case 'active':
-        return '生效中';
+        return '已完成';
+      case 'draft':
+        return '草稿';
+      case 'rejected':
+        return '已驳回';
+      case 'approved':
+        return '已通过';
       case 'pending_review':
-        return '审核中';
+        return '待审核';
       case 'pending':
-        return '待支付';
+        return '待处理';
       case 'failed':
         return '失败';
       case 'paid':
@@ -179,33 +202,21 @@ class StatusTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isLight = cs.brightness == Brightness.light;
-    final resolvedBg =
-        backgroundColor ??
-        (isLight
-            ? cs.surfaceContainerHighest
-            : AppColors.gray700.withValues(alpha: 0.5));
-    final resolvedText =
+    final color =
         textColor ?? (isLight ? cs.onSurfaceVariant : AppColors.gray300);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: resolvedBg,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(
-          color: isLight
-              ? resolvedText.withValues(alpha: 0.24)
-              : Colors.transparent,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
         ),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: resolvedText,
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(text, style: TextStyle(color: color, fontSize: 13)),
         ),
-      ),
+      ],
     );
   }
 }

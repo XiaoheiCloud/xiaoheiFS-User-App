@@ -1,6 +1,7 @@
-﻿import 'dart:math';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
+
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_strings.dart';
 
@@ -8,11 +9,7 @@ class PieChart extends StatelessWidget {
   final List<Map<String, dynamic>> data;
   final double height;
 
-  const PieChart({
-    super.key,
-    required this.data,
-    this.height = 180,
-  });
+  const PieChart({super.key, required this.data, this.height = 180});
 
   @override
   Widget build(BuildContext context) {
@@ -29,9 +26,7 @@ class PieChart extends StatelessWidget {
         SizedBox(
           height: height,
           width: double.infinity,
-          child: CustomPaint(
-            painter: _PieChartPainter(items: items),
-          ),
+          child: CustomPaint(painter: _PieChartPainter(items: items)),
         ),
         const SizedBox(height: 12),
         Wrap(
@@ -50,7 +45,7 @@ class PieChart extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Text('${item.name} (${item.value})'),
+                Flexible(child: Text('${item.name} (${item.value})')),
               ],
             );
           }).toList(),
@@ -75,11 +70,13 @@ class PieChart extends StatelessWidget {
       final name = _mapStatusLabel(rawName);
       final value = double.tryParse('${item['value'] ?? 0}') ?? 0;
       if (value <= 0) continue;
-      items.add(_PieItem(
-        name: name.isEmpty ? 'Unknown' : name,
-        value: value,
-        color: colors[index % colors.length],
-      ));
+      items.add(
+        _PieItem(
+          name: name.isEmpty ? 'Unknown' : name,
+          value: value,
+          color: colors[index % colors.length],
+        ),
+      );
       index++;
     }
     return items;
@@ -96,6 +93,7 @@ class PieChart extends StatelessWidget {
       case 'canceled':
       case 'cancelled':
         return '已取消';
+      case 'pending_payment':
       case 'pending':
         return '待支付';
       case 'paid':

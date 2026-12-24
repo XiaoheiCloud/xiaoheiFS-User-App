@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+      <g transform="rotate(0 20 20)" fill="#932279" stroke="#fff" stroke-width="1">
+        <path d="M10 10 20 0 30 10 20 20Z" />
+        <path d="M5 5H19V19H5Z" fill-opacity=".85" />
+      </g><g transform="rotate(90 20 20)" fill="#efa724" stroke="#fff" stroke-width="1">
+        <path d="M10 10 20 0 30 10 20 20Z" />
+        <path d="M5 5H19V19H5Z" fill-opacity=".85" />
+      </g><g transform="rotate(180 20 20)" fill="#26257c" stroke="#fff" stroke-width="1">
+        <path d="M10 10 20 0 30 10 20 20Z" />
+        <path d="M5 5H19V19H5Z" fill-opacity=".85" />
+      </g><g transform="rotate(270 20 20)" fill="#78a32a" stroke="#fff" stroke-width="1">
+        <path d="M10 10 20 0 30 10 20 20Z" />
+        <path d="M5 5H19V19H5Z" fill-opacity=".85" />
+      </g>
+    </svg>

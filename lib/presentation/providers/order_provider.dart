@@ -1,6 +1,7 @@
-﻿import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../data/repositories/order_repository.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../core/utils/map_utils.dart';
+import '../../data/repositories/order_repository.dart';
 
 class OrderListState {
   final bool loading;
@@ -66,13 +67,15 @@ final orderRepositoryProvider = Provider<OrderRepository>((ref) {
   return OrderRepository();
 });
 
-final orderListProvider = StateNotifierProvider<OrderListNotifier, OrderListState>((ref) {
-  return OrderListNotifier(ref.read(orderRepositoryProvider));
-});
+final orderListProvider =
+    StateNotifierProvider<OrderListNotifier, OrderListState>((ref) {
+      return OrderListNotifier(ref.read(orderRepositoryProvider));
+    });
 
-final orderDetailProvider = StateNotifierProvider<OrderDetailNotifier, OrderDetailState>((ref) {
-  return OrderDetailNotifier(ref.read(orderRepositoryProvider));
-});
+final orderDetailProvider =
+    StateNotifierProvider<OrderDetailNotifier, OrderDetailState>((ref) {
+      return OrderDetailNotifier(ref.read(orderRepositoryProvider));
+    });
 
 class OrderListNotifier extends StateNotifier<OrderListState> {
   OrderListNotifier(this._repo) : super(const OrderListState());
@@ -81,6 +84,7 @@ class OrderListNotifier extends StateNotifier<OrderListState> {
   final Map<String, _OrderCacheEntry> _cache = {};
   final Duration _cacheTtl = const Duration(seconds: 30);
 
+  int _request = 0;
   Future<void> fetchOrders({
     String? status,
     int limit = 10,
@@ -88,10 +92,12 @@ class OrderListNotifier extends StateNotifier<OrderListState> {
     bool force = false,
     bool silent = false,
   }) async {
+    final request = ++_request;
     final cacheKey = _cacheKey(status, limit, offset);
     if (!force) {
       final cached = _cache[cacheKey];
-      if (cached != null && DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
+      if (cached != null &&
+          DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
         state = state.copyWith(
           loading: false,
           items: cached.items,
@@ -108,14 +114,39 @@ class OrderListNotifier extends StateNotifier<OrderListState> {
       state = state.copyWith(error: null);
     }
     try {
-      final payload = await _repo.listOrders(status: status, limit: limit, offset: offset);
+      final payload = await _repo.listOrders(
+        status: status,
+        limit: limit,
+        offset: offset,
+      );
+      if (request != _request) return;
       final items = payload['items'];
-      final list = items is List ? items.map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      final total = payload['total'] ?? list.length;
-      final normalizedTotal = total is int ? total : int.tryParse('$total') ?? list.length;
-      _cache[cacheKey] = _OrderCacheEntry(items: list, total: normalizedTotal);
-      state = state.copyWith(loading: false, items: list, total: normalizedTotal);
+      final list = items is List
+          ? items.map((e) => ensureMap(e)).toList()
+          : <Map<String, dynamic>>[];
+      // Some legacy servers and offline fixtures return all states even with a status query.
+      final matching = status == null || status.isEmpty
+          ? list
+          : list
+                .where((row) => (row['status'] ?? row['Status']) == status)
+                .toList();
+      final total = matching.length != list.length
+          ? matching.length
+          : payload['total'] ?? list.length;
+      final normalizedTotal = total is int
+          ? total
+          : int.tryParse('$total') ?? list.length;
+      _cache[cacheKey] = _OrderCacheEntry(
+        items: matching,
+        total: normalizedTotal,
+      );
+      state = state.copyWith(
+        loading: false,
+        items: matching,
+        total: normalizedTotal,
+      );
     } catch (e) {
+      if (request != _request) return;
       state = state.copyWith(loading: false, error: e.toString());
     }
   }
@@ -144,23 +175,40 @@ class _OrderCacheEntry {
   final int total;
   final DateTime fetchedAt;
 
-  _OrderCacheEntry({required this.items, required this.total}) : fetchedAt = DateTime.now();
+  _OrderCacheEntry({required this.items, required this.total})
+    : fetchedAt = DateTime.now();
 }
 
 class OrderDetailNotifier extends StateNotifier<OrderDetailState> {
   OrderDetailNotifier(this._repo) : super(const OrderDetailState());
   final OrderRepository _repo;
 
+  int _request = 0;
   Future<void> fetchDetail(int id) async {
-    state = state.copyWith(loading: true, error: null);
+    final current = ++_request;
+    final sameOrder = '${state.order?['id'] ?? state.order?['ID']}' == '$id';
+    if (!sameOrder) state = const OrderDetailState(loading: true);
     try {
       final payload = await _repo.getOrderDetail(id);
+      if (!mounted || current != _request) return;
       final order = ensureMap(payload['order'] ?? payload['Order']);
-      final items = payload['items'] is List ? (payload['items'] as List).map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      final payments = payload['payments'] is List ? (payload['payments'] as List).map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      state = state.copyWith(loading: false, order: order, items: items, payments: payments);
+      if ('${order['id'] ?? order['ID']}' != '$id')
+        throw const FormatException('订单不存在');
+      final items = payload['items'] is List
+          ? (payload['items'] as List).map((e) => ensureMap(e)).toList()
+          : <Map<String, dynamic>>[];
+      final payments = payload['payments'] is List
+          ? (payload['payments'] as List).map((e) => ensureMap(e)).toList()
+          : <Map<String, dynamic>>[];
+      state = state.copyWith(
+        loading: false,
+        order: order,
+        items: items,
+        payments: payments,
+      );
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (mounted && current == _request)
+        state = OrderDetailState(error: e.toString());
     }
   }
 

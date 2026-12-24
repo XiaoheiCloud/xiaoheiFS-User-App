@@ -50,7 +50,8 @@ class CartNotifier extends StateNotifier<CartState> {
     state = state.copyWith(loading: true, error: null);
     try {
       final payload = await _repo.listCart();
-      final items = _normalizeItems(payload['items'] ?? payload);
+      final data = payload['data'] ?? payload;
+      final items = _normalizeItems(data is Map ? data['items'] : data);
       _lastFetchedAt = DateTime.now();
       state = state.copyWith(loading: false, items: items);
     } catch (e) {
@@ -81,9 +82,6 @@ class CartNotifier extends StateNotifier<CartState> {
   List<Map<String, dynamic>> _normalizeItems(dynamic raw) {
     if (raw is List) {
       return raw.map((e) => ensureMap(e)).toList();
-    }
-    if (raw is Map<String, dynamic>) {
-      return [raw];
     }
     return [];
   }

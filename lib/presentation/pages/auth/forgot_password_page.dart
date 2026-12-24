@@ -8,6 +8,7 @@ import '../../../core/constants/input_limits.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/common/app_button.dart';
 import '../../widgets/common/app_input.dart';
+import 'auth_panel.dart';
 
 class ForgotPasswordPage extends ConsumerStatefulWidget {
   const ForgotPasswordPage({super.key});
@@ -214,133 +215,41 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final compact = width < 430;
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-
-    return Scaffold(
-      backgroundColor: isLight ? cs.surface : AppColors.darkBackground,
-      appBar: AppBar(
-        title: const Text('找回密码'),
-        backgroundColor: isLight ? cs.surface : AppColors.darkBackground,
-        foregroundColor: isLight ? cs.onSurface : AppColors.gray100,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            compact ? 16 : 24,
-            22,
-            compact ? 16 : 24,
-            20,
-          ),
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    '重置账户密码',
-                    style: TextStyle(
-                      color: isLight ? cs.onSurface : Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _step == 1
-                        ? '输入账号后查询可用找回方式'
-                        : _step == 2
-                        ? '完成验证码校验后继续'
-                        : '设置新密码并完成重置',
-                    style: TextStyle(
-                      color: isLight ? cs.onSurfaceVariant : AppColors.gray400,
-                      fontSize: 13,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildStepHeader(compact),
-                  const SizedBox(height: 16),
-                  if (_step == 1) _buildStepOne(),
-                  if (_step == 2) _buildStepTwo(compact),
-                  if (_step == 3) _buildStepThree(),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStepHeader(bool compact) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    return Row(
+    return AuthPanel(
+      title: '重置登录密码',
+      description: '请先验证账号身份，再设置新密码',
       children: [
-        _stepDot(1, '账号', compact),
-        Expanded(
-          child: Divider(
-            color: cs.outlineVariant.withValues(alpha: isLight ? 0.6 : 0.45),
-          ),
-        ),
-        _stepDot(2, '验证', compact),
-        Expanded(
-          child: Divider(
-            color: cs.outlineVariant.withValues(alpha: isLight ? 0.6 : 0.45),
-          ),
-        ),
-        _stepDot(3, '新密码', compact),
-      ],
-    );
-  }
-
-  Widget _stepDot(int index, String title, bool compact) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    final active = _step >= index;
-    return Column(
-      children: [
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          width: compact ? 26 : 28,
-          height: compact ? 26 : 28,
-          decoration: BoxDecoration(
-            color: active
-                ? cs.primary
-                : cs.surfaceContainerHighest.withValues(
-                    alpha: isLight ? 0.95 : 0.62,
-                  ),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: active
-                  ? cs.primary.withValues(alpha: 0.75)
-                  : cs.outlineVariant.withValues(alpha: isLight ? 0.45 : 0.3),
-            ),
-          ),
-          child: Center(
-            child: Text(
-              '$index',
-              style: TextStyle(
-                fontSize: compact ? 11 : 12,
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
+        Row(
+          children: [
+            for (int i = 1; i <= 3; i++) ...[
+              if (i > 1)
+                const Expanded(child: Divider(indent: 6, endIndent: 6)),
+              CircleAvatar(
+                radius: 11,
+                backgroundColor: i <= _step
+                    ? AppColors.primary
+                    : AppColors.gray200,
+                foregroundColor: i <= _step ? Colors.white : AppColors.gray500,
+                child: Text('$i', style: const TextStyle(fontSize: 12)),
               ),
-            ),
-          ),
+              const SizedBox(width: 5),
+              Text(
+                ['账号', '验证', '新密码'][i - 1],
+                style: TextStyle(
+                  color: i <= _step ? AppColors.primary : AppColors.gray500,
+                ),
+              ),
+            ],
+          ],
         ),
-        const SizedBox(height: 5),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: compact ? 11 : 12,
-            color: active ? cs.onSurface : cs.onSurfaceVariant,
-          ),
+        const SizedBox(height: 18),
+        if (_step == 1) _buildStepOne(),
+        if (_step == 2) _buildStepTwo(MediaQuery.sizeOf(context).width < 430),
+        if (_step == 3) _buildStepThree(),
+        const SizedBox(height: 10),
+        TextButton(
+          onPressed: () => context.go('/login'),
+          child: const Text('返回登录'),
         ),
       ],
     );
@@ -351,12 +260,13 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AppInput(
-          label: '账户名/邮箱/手机号',
+          hint: '请输入用户名、邮箱或手机号',
+          prefixIcon: const Icon(Icons.person_outline),
           controller: _accountController,
           maxLength: InputLimits.email,
         ),
         const SizedBox(height: 12),
-        AppButton(text: '下一步', onPressed: _loadOptions, isLoading: _loading),
+        AccessSubmit('下一步', _loadOptions, _loading),
       ],
     );
   }
@@ -380,7 +290,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(2),
               border: Border.all(
                 color: Theme.of(context).colorScheme.outlineVariant,
               ),
@@ -477,9 +387,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
         groupValue: _channel,
         children: children,
         thumbColor: isLight ? const Color(0xFFDCEBFF) : cs.primary,
-        backgroundColor: isLight
-            ? const Color(0xFFF2F4F7)
-            : AppColors.gray800,
+        backgroundColor: isLight ? const Color(0xFFF2F4F7) : AppColors.gray800,
         onValueChanged: (value) {
           if (value == null || value == _channel) return;
           setState(() {

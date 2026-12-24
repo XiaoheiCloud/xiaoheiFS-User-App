@@ -1,532 +1,479 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_strings.dart';
-import '../../../core/utils/date_formatter.dart';
-import '../../../core/utils/money_formatter.dart';
-import '../../providers/dashboard_provider.dart';
-import '../../providers/refresh_provider.dart';
-import '../../widgets/common/empty_state.dart';
-import '../../widgets/charts/line_chart.dart';
-import '../../widgets/charts/pie_chart.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-/// Dashboard 页面
+import '../../../core/constants/app_colors.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/utils/date_formatter.dart';
+import '../../../core/utils/instance_display.dart';
+import '../../providers/auth_provider.dart';
+import '../../providers/dashboard_provider.dart';
+import '../../providers/notification_provider.dart';
+import '../../providers/refresh_provider.dart';
+import '../../providers/ticket_provider.dart';
+import '../../widgets/common/console_panel.dart';
+import '../../widgets/common/status_tag.dart';
+import 'overview_cards.dart';
+
 class DashboardPage extends ConsumerStatefulWidget {
   const DashboardPage({super.key});
-
   @override
   ConsumerState<DashboardPage> createState() => _DashboardPageState();
 }
 
 class _DashboardPageState extends ConsumerState<DashboardPage> {
-  ProviderSubscription<RefreshEvent?>? _refreshSub;
-
+  Object? dismissedId;
   @override
   void initState() {
     super.initState();
-    _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (_, next) {
-      if (next?.route == '/console') {
-        ref.read(dashboardProvider.notifier).refresh();
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(notificationProvider.notifier).fetchNotifications(force: true);
       }
     });
   }
 
-  @override
-  void dispose() {
-    _refreshSub?.close();
-    super.dispose();
+  Future<void> _refresh() async {
+    ref.invalidate(ticketSummaryProvider);
+    final messages = ref.read(notificationProvider.notifier);
+    await Future.wait([
+      ref.read(dashboardProvider.notifier).refresh(),
+      messages.fetchNotifications(force: true),
+      messages.fetchUnreadCount(),
+    ]);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final dashboardState = ref.watch(dashboardProvider);
-
-    return Scaffold(
-      body: dashboardState.loading
-          ? const Center(child: CircularProgressIndicator())
-          : dashboardState.error != null
-              ? _buildError(context, ref, dashboardState.error!)
-              : _buildContent(context, dashboardState),
-    );
-  }
-
-  Widget _buildError(BuildContext context, WidgetRef ref, String error) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(error, style: const TextStyle(color: Colors.red)),
-          const SizedBox(height: 16),
-          ElevatedButton(
-            onPressed: () => ref.read(dashboardProvider.notifier).refresh(),
-            child: const Text(AppStrings.retry),
+  Future<void> _notice(Map<String, dynamic> item) async {
+    final id = int.tryParse('${item['id'] ?? item['ID']}');
+    if (id != null &&
+        item['status'] != 'read' &&
+        item['read_at'] == null &&
+        item['ReadAt'] == null) {
+      ref.read(notificationProvider.notifier).markRead(id).catchError((_) {
+        if (mounted) ref.read(notificationProvider.notifier).fetchUnreadCount();
+      });
+    }
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${item['title'] ?? item['Title'] ?? '通知'}'),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            '${item['content'] ?? item['message'] ?? item['Content'] ?? ''}',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('消息中心'),
           ),
         ],
       ),
     );
+    if (go == true && mounted) context.go('/console/notifications');
   }
 
-  Widget _buildContent(BuildContext context, DashboardState data) {
-    final isMobile = MediaQuery.of(context).size.width < 600;
-    return RefreshIndicator(
-      onRefresh: () => ref.read(dashboardProvider.notifier).refresh(),
-      child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.all(isMobile ? 16 : 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildStatsCards(context, data.metrics),
-            const SizedBox(height: 24),
-            _buildQuickActions(context),
-            const SizedBox(height: 24),
-            _buildChartsSection(context, data.charts),
-            const SizedBox(height: 24),
-            if (data.charts.expiringList.isNotEmpty)
-              _buildExpiringSection(context, data.charts.expiringList),
-            if (data.charts.expiringList.isEmpty)
-              const EmptyState(message: AppStrings.noData),
-          ],
+  Future<void> _help(String path) async {
+    final uri = Uri.tryParse(
+      ApiClient.instance.dio.options.baseUrl,
+    )?.resolve(path);
+    try {
+      if (uri != null &&
+          ['http', 'https'].contains(uri.scheme) &&
+          await launchUrl(uri)) {
+        return;
+      }
+    } catch (_) {
+      /* Browsers and external applications may be unavailable. */
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法打开帮助文档')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(pageRefreshProvider, (_, event) {
+      if (event?.route == '/console') _refresh();
+    });
+    final data = ref.watch(dashboardProvider);
+    final tickets = ref.watch(ticketSummaryProvider);
+    final notice = ref.watch(
+      notificationProvider.select((s) => s.items.firstOrNull),
+    );
+    final noticeId =
+        notice?['id'] ?? notice?['ID'] ?? notice?['title'] ?? notice?['Title'];
+    final user = ref.watch(authProvider).user;
+    final metrics = data.metrics;
+    if (data.loading && data.wallet == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (data.error != null && data.wallet == null) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh),
+          label: const Text('概览加载失败，重新加载'),
         ),
+      );
+    }
+    final overview = AccountOverview(
+      metrics: metrics,
+      activeTickets: tickets.valueOrNull?.active,
+      onRecharge: () => context.go('/console/billing?tab=recharge'),
+    );
+    final recent = ConsolePanel(
+      title: '近期工单',
+      action: const ConsoleLink('全部', '/console/tickets'),
+      child: tickets.when(
+        loading: () => const LinearProgressIndicator(),
+        error: (_, st) => TextButton(
+          onPressed: () => ref.invalidate(ticketSummaryProvider),
+          child: const Text('重新加载工单'),
+        ),
+        data: (value) => value.recent.isEmpty
+            ? const Text('暂无工单')
+            : Column(
+                children: [
+                  for (final ticket in value.recent)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        '${ticket['subject'] ?? ticket['Subject'] ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: StatusTag.ticket(
+                        '${ticket['status'] ?? ticket['Status']}',
+                      ),
+                      onTap: () => context.go(
+                        '/console/tickets/${ticket['id'] ?? ticket['ID']}',
+                      ),
+                    ),
+                ],
+              ),
       ),
     );
-  }
-
-  Widget _buildStatsCards(BuildContext context, DashboardMetrics metrics) {
-    final cards = <_StatCardData>[
-      _StatCardData(
-        title: AppStrings.accountBalance,
-        value: MoneyFormatter.format(
-          metrics.balance,
-          currency: metrics.currency == 'CNY' ? '¥' : metrics.currency,
-        ),
-        icon: Icons.account_balance_wallet,
-        color: AppColors.success,
-        route: '/console/billing',
+    final support = ConsolePanel(
+      title: '帮助与支持',
+      child: Column(
+        children: [
+          for (final (icon, label, path) in [
+            (Icons.menu_book_outlined, '云服务器入门', '/docs/start'),
+            (Icons.terminal, '远程连接教程', '/tutorials/connect'),
+            (Icons.headset_mic_outlined, '提交新工单', '/console/tickets?new=1'),
+          ])
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
+              title: Text(label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                if (path.startsWith('/console/')) {
+                  context.go(path);
+                } else {
+                  _help(path);
+                }
+              },
+            ),
+        ],
       ),
-      _StatCardData(
-        title: AppStrings.vpsCount,
-        value: '${metrics.vpsTotal}',
-        icon: Icons.cloud,
-        color: AppColors.primary,
-        route: '/console/vps',
-      ),
-      _StatCardData(
-        title: AppStrings.orderCount,
-        value: '${metrics.ordersTotal}',
-        icon: Icons.receipt_long,
-        color: AppColors.warning,
-        route: '/console/orders',
-      ),
-      _StatCardData(
-        title: AppStrings.spendTrend,
-        value: MoneyFormatter.format(
-          metrics.spend30d,
-          currency: metrics.currency == 'CNY' ? '¥' : metrics.currency,
-        ),
-        icon: Icons.trending_up,
-        color: AppColors.info,
-        route: '/console/orders',
-      ),
-    ];
-
+    );
+    const gap = SizedBox(height: 12);
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final spacing = 16.0;
-        final isMobile = width < 600;
-        final canFour = width >= 900;
-        if (canFour) {
-          return Row(
-            children: cards.asMap().entries.map((entry) {
-              final idx = entry.key;
-              final item = entry.value;
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(right: idx == cards.length - 1 ? 0 : spacing),
-                  child: _buildStatCard(
-                    context,
-                    item.title,
-                    item.value,
-                    item.icon,
-                    item.color,
-                    route: item.route,
+      builder: (context, box) {
+        final wide = box.maxWidth > 900;
+        final side = wide ? 24.0 : 12.0;
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final verified = metrics.realnameStatus == 'verified';
+        return RefreshIndicator(
+          onRefresh: _refresh,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  right: 0,
+                  height: 144,
+                  child: ClipRect(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        OverflowBox(
+                          alignment: const Alignment(.4, -1),
+                          minWidth: 0,
+                          maxWidth: double.infinity,
+                          minHeight: 288,
+                          maxHeight: 288,
+                          child: Image.asset(
+                            'assets/console/computing.webp',
+                            height: 288,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: dark
+                                  ? const [
+                                      Color(0xff171f30),
+                                      Color(0xff1a2741),
+                                      Color(0x99112244),
+                                    ]
+                                  : const [
+                                      Color(0xffedf5ff),
+                                      Color(0xffe4f0ff),
+                                      Color(0x60d6e9ff),
+                                    ],
+                              stops: const [0, .49, .94],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              );
-            }).toList(),
-          );
-        }
-
-        if (isMobile) {
-          return GridView.builder(
-            itemCount: cards.length,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              mainAxisExtent: 154,
+                Padding(
+                  padding: EdgeInsets.fromLTRB(side, 24, side, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Text(
+                          '欢迎回来，${user?.username ?? '用户'}',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          children: [
+                            Text(
+                              '账号 ID　${user?.id ?? '—'}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => context.go('/console/realname'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: verified
+                                    ? (dark
+                                          ? Colors.tealAccent
+                                          : AppColors.success)
+                                    : null,
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(0, 32),
+                              ),
+                              icon: const Icon(
+                                Icons.verified_user_outlined,
+                                size: 15,
+                              ),
+                              label: Text(
+                                verified ? '个人已认证' : '未认证',
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      if (data.error != null)
+                        TextButton(
+                          onPressed: _refresh,
+                          child: const Text('刷新失败，点击重试'),
+                        ),
+                      if (notice != null && noticeId != dismissedId) ...[
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.notifications_none,
+                                  size: 20,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () => _notice(notice),
+                                    child: Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            '${notice['title'] ?? notice['Title'] ?? '通知'}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '查看详情  ›',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.primary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '关闭通知',
+                                  onPressed: () =>
+                                      setState(() => dismissedId = noticeId),
+                                  icon: const Icon(Icons.close, size: 16),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 40,
+                                    minHeight: 44,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        gap,
+                      ],
+                      if (wide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 12, child: overview),
+                            const SizedBox(width: 16),
+                            const Expanded(flex: 10, child: CommonServices()),
+                          ],
+                        )
+                      else ...[
+                        overview,
+                        gap,
+                        const CommonServices(),
+                      ],
+                      gap,
+                      if (wide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 2, child: _instances(data)),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(children: [recent, gap, support]),
+                            ),
+                          ],
+                        )
+                      else ...[
+                        _instances(data),
+                        gap,
+                        recent,
+                        gap,
+                        support,
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ),
-            itemBuilder: (context, index) {
-              final item = cards[index];
-              return _buildStatCard(
-                context,
-                item.title,
-                item.value,
-                item.icon,
-                item.color,
-                route: item.route,
-                isMobile: true,
-              );
-            },
-          );
-        }
-
-        return Wrap(
-          spacing: spacing,
-          runSpacing: spacing,
-          children: cards.map((item) {
-            final itemWidth = width >= 600 ? (width - spacing) / 2 : width;
-            return SizedBox(
-              width: itemWidth,
-              child: _buildStatCard(
-                context,
-                item.title,
-                item.value,
-                item.icon,
-                item.color,
-                route: item.route,
-              ),
-            );
-          }).toList(),
+          ),
         );
       },
     );
   }
 
-  Widget _buildStatCard(
-    BuildContext context,
-    String title,
-    String value,
-    IconData icon,
-    Color color, {
-    required String route,
-    bool isMobile = false,
-  }
-  ) {
-    return InkWell(
-      onTap: () => context.go(route),
-      borderRadius: BorderRadius.circular(12),
-      child: Card(
-        child: Padding(
-          padding: EdgeInsets.all(isMobile ? 12 : 16),
-          child: isMobile
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: color.withOpacity(0.12),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(icon, color: color, size: 20),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: AppColors.gray500,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      value,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                )
-              : Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: color.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(icon, color: color, size: 24),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppColors.gray500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            value,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-        ),
+  Widget _instances(DashboardState data) {
+    final items = data.instances;
+    final running = items.where((v) => instanceStatus(v) == 'running').length;
+    final stopped = items.where((v) => instanceStatus(v) == 'stopped').length;
+    return ConsolePanel(
+      title: '云服务器',
+      caption: '${items.length} 台',
+      action: FilledButton.icon(
+        onPressed: () => context.go('/console/buy'),
+        icon: const Icon(Icons.add, size: 17),
+        label: const Text('新建实例'),
       ),
-    );
-  }
-
-  Widget _buildChartsSection(BuildContext context, DashboardCharts charts) {
-    final isWide = MediaQuery.of(context).size.width > 900;
-    final spendCard = _buildChartCard(
-      title: '消费趋势',
-      trailing: '近30天',
-      child: LineChart(
-        values: charts.spendValues,
-        labels: charts.spendLabels,
-        lineColor: AppColors.primary,
-      ),
-    );
-
-    final orderCard = _buildChartCard(
-      title: '订单分布',
-      child: PieChart(data: charts.orderStatus),
-    );
-
-    if (isWide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: spendCard),
-          const SizedBox(width: 16),
-          Expanded(child: orderCard),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 6,
+            runSpacing: 8,
+            children: [
+              for (final (label, count, color) in [
+                ('运行中', running, AppColors.success),
+                ('已关机', stopped, AppColors.gray500),
+                ('即将到期', data.metrics.expiring, AppColors.warning),
+              ])
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, size: 7, color: color),
+                    const SizedBox(width: 5),
+                    Text(
+                      '$label  $count',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: items.isEmpty ? 0 : running / items.length,
+            color: AppColors.success,
+          ),
+          for (final item in items.take(5)) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '${item['name'] ?? item['Name'] ?? '云服务器'}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${instanceIp(item)}  ·  ${instanceRegion(item)}\n${instanceSpec(item)}\n到期时间  ${DateFormatter.formatIso((item['expire_at'] ?? item['ExpireAt'])?.toString(), DateFormatter.formatDate)}',
+                style: const TextStyle(fontSize: 12, height: 1.6),
+              ),
+              trailing: StatusTag.vps(instanceStatus(item)),
+              onTap: () =>
+                  context.go('/console/vps/${item['id'] ?? item['ID']}'),
+            ),
+            const Divider(),
+          ],
+          const Center(child: ConsoleLink('管理全部实例', '/console/vps')),
         ],
-      );
-    }
-
-    return Column(
-      children: [
-        spendCard,
-        const SizedBox(height: 16),
-        orderCard,
-      ],
-    );
-  }
-
-  Widget _buildChartCard({
-    required String title,
-    String? trailing,
-    required Widget child,
-  }) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const Spacer(),
-                if (trailing != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      trailing,
-                      style: const TextStyle(fontSize: 12, color: AppColors.primary),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 240,
-              child: child,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildQuickActions(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              AppStrings.quickActions,
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _ActionButton(
-                    icon: Icons.verified_user,
-                    label: AppStrings.gotoRealname,
-                    onTap: () => context.go('/console/realname'),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _ActionButton(
-                    icon: Icons.shopping_cart,
-                    label: AppStrings.viewCart,
-                    onTap: () => context.go('/console/cart'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildExpiringSection(BuildContext context, List<Map<String, dynamic>> instances) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              AppStrings.expiringSoon,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 16),
-            ...instances.map<Widget>((instance) {
-              final name = instance['name'] ?? instance['Name'] ?? 'Unknown';
-              final expireAt = instance['expire_at'] ?? instance['ExpireAt'] ?? '';
-              final id = instance['id'] ?? instance['ID'];
-              return ListTile(
-                onTap: () {
-                  if (id != null) {
-                    context.go('/console/vps/$id');
-                  }
-                },
-                title: Text('$name'),
-                subtitle: Text(_formatRemaining(expireAt)),
-                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-              );
-            }).toList(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _formatRemaining(dynamic value) {
-    final dt = DateFormatter.parse(value);
-    return DateFormatter.timeRemaining(dt);
-  }
-}
-
-class _ActionButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          children: [
-            Icon(icon, size: 32, color: AppColors.primary),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              style: const TextStyle(fontSize: 12),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
       ),
     );
   }
 }
-
-class _StatCardData {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color color;
-  final String route;
-
-  const _StatCardData({
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.color,
-    required this.route,
-  });
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-

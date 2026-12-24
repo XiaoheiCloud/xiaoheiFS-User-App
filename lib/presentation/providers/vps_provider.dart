@@ -1,7 +1,8 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+
 import '../../core/storage/storage_service.dart';
 import '../../data/repositories/vps_repository.dart';
 
@@ -10,11 +11,7 @@ class VpsListState {
   final List<Map<String, dynamic>> items;
   final String? error;
 
-  const VpsListState({
-    this.loading = false,
-    this.items = const [],
-    this.error,
-  });
+  const VpsListState({this.loading = false, this.items = const [], this.error});
 
   VpsListState copyWith({
     bool? loading,
@@ -34,11 +31,7 @@ class VpsDetailState {
   final Map<String, dynamic>? detail;
   final String? error;
 
-  const VpsDetailState({
-    this.loading = false,
-    this.detail,
-    this.error,
-  });
+  const VpsDetailState({this.loading = false, this.detail, this.error});
 
   VpsDetailState copyWith({
     bool? loading,
@@ -57,34 +50,47 @@ final vpsRepositoryProvider = Provider<VpsRepository>((ref) {
   return VpsRepository();
 });
 
-final vpsListProvider = StateNotifierProvider<VpsListNotifier, VpsListState>((ref) {
+final vpsTasksProvider = FutureProvider.autoDispose
+    .family<List<Map<String, dynamic>>, int>(
+      (ref, id) => ref.watch(vpsRepositoryProvider).tasks(id),
+    );
+
+final vpsListProvider = StateNotifierProvider<VpsListNotifier, VpsListState>((
+  ref,
+) {
   return VpsListNotifier(ref.read(vpsRepositoryProvider));
 });
 
-final vpsDetailProvider = StateNotifierProvider<VpsDetailNotifier, VpsDetailState>((ref) {
-  return VpsDetailNotifier(ref.read(vpsRepositoryProvider));
-});
+final vpsDetailProvider =
+    StateNotifierProvider<VpsDetailNotifier, VpsDetailState>((ref) {
+      return VpsDetailNotifier(ref.read(vpsRepositoryProvider));
+    });
 
-final vpsMonitorStateProvider =
-    StateNotifierProvider.family<VpsMonitorNotifier, VpsMonitorState, int>((ref, id) {
-  return VpsMonitorNotifier(ref, ref.read(vpsRepositoryProvider), id);
-});
+final vpsMonitorStateProvider = StateNotifierProvider.autoDispose
+    .family<VpsMonitorNotifier, VpsMonitorState, int>((ref, id) {
+      return VpsMonitorNotifier(ref, ref.read(vpsRepositoryProvider), id);
+    });
 
-final vpsFirewallProvider = FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
-  return ref.read(vpsRepositoryProvider).listFirewallRules(id);
-});
+final vpsFirewallProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
+      return ref.read(vpsRepositoryProvider).listFirewallRules(id);
+    });
 
-final vpsPortsProvider = FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
-  return ref.read(vpsRepositoryProvider).listPortMappings(id);
-});
+final vpsPortsProvider = FutureProvider.family<List<Map<String, dynamic>>, int>(
+  (ref, id) {
+    return ref.read(vpsRepositoryProvider).listPortMappings(id);
+  },
+);
 
-final vpsSnapshotsProvider = FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
-  return ref.read(vpsRepositoryProvider).listSnapshots(id);
-});
+final vpsSnapshotsProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
+      return ref.read(vpsRepositoryProvider).listSnapshots(id);
+    });
 
-final vpsBackupsProvider = FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
-  return ref.read(vpsRepositoryProvider).listBackups(id);
-});
+final vpsBackupsProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, int>((ref, id) {
+      return ref.read(vpsRepositoryProvider).listBackups(id);
+    });
 
 class VpsListNotifier extends StateNotifier<VpsListState> {
   VpsListNotifier(this._repo) : super(const VpsListState());
@@ -118,13 +124,20 @@ class VpsDetailNotifier extends StateNotifier<VpsDetailState> {
 
   final VpsRepository _repo;
 
+  int _request = 0;
   Future<void> fetch(int id) async {
-    state = state.copyWith(loading: true, error: null);
+    final current = ++_request;
+    state = VpsDetailState(
+      loading: true,
+      detail: state.detail?['id'] == id ? state.detail : null,
+    );
     try {
       final detail = await _repo.getDetail(id);
-      state = state.copyWith(loading: false, detail: detail);
+      if (mounted && current == _request)
+        state = VpsDetailState(detail: detail);
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (mounted && current == _request)
+        state = VpsDetailState(error: e.toString());
     }
   }
 
@@ -137,7 +150,9 @@ class VpsDetailNotifier extends StateNotifier<VpsDetailState> {
     if (state.detail == null) return;
     final next = Map<String, dynamic>.from(state.detail!);
     if (data['status'] != null) next['status'] = data['status'];
-    if (data['automation_state'] != null) next['automation_state'] = data['automation_state'];
+    if (data['automation_state'] != null) {
+      next['automation_state'] = data['automation_state'];
+    }
     if (data['access_info'] != null) next['access_info'] = data['access_info'];
     if (data['spec'] != null) next['spec'] = data['spec'];
     state = state.copyWith(detail: next);
@@ -170,6 +185,7 @@ class VpsMonitorState {
   final String? error;
   final VpsMonitorSeries cpu;
   final VpsMonitorSeries memory;
+  final VpsMonitorSeries storage;
   final VpsMonitorSeries trafficIn;
   final VpsMonitorSeries trafficOut;
 
@@ -178,6 +194,7 @@ class VpsMonitorState {
     this.error,
     this.cpu = const VpsMonitorSeries(),
     this.memory = const VpsMonitorSeries(),
+    this.storage = const VpsMonitorSeries(),
     this.trafficIn = const VpsMonitorSeries(),
     this.trafficOut = const VpsMonitorSeries(),
   });
@@ -187,6 +204,7 @@ class VpsMonitorState {
     String? error,
     VpsMonitorSeries? cpu,
     VpsMonitorSeries? memory,
+    VpsMonitorSeries? storage,
     VpsMonitorSeries? trafficIn,
     VpsMonitorSeries? trafficOut,
   }) {
@@ -195,6 +213,7 @@ class VpsMonitorState {
       error: error,
       cpu: cpu ?? this.cpu,
       memory: memory ?? this.memory,
+      storage: storage ?? this.storage,
       trafficIn: trafficIn ?? this.trafficIn,
       trafficOut: trafficOut ?? this.trafficOut,
     );
@@ -202,7 +221,8 @@ class VpsMonitorState {
 }
 
 class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
-  VpsMonitorNotifier(this._ref, this._repo, this._id) : super(const VpsMonitorState()) {
+  VpsMonitorNotifier(this._ref, this._repo, this._id)
+    : super(const VpsMonitorState()) {
     _instances.add(this);
     _startPolling();
   }
@@ -221,8 +241,11 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
 
   void _startPolling() {
     _timer?.cancel();
+    _timer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => fetchOnce(silent: true),
+    );
     fetchOnce();
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) => fetchOnce(silent: true));
   }
 
   void stopPolling() {
@@ -239,7 +262,6 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
     final currentDetail = _ref.read(vpsDetailProvider).detail;
     final currentId = currentDetail?['id'] ?? currentDetail?['ID'];
     if (currentId != null && currentId.toString() != _id.toString()) {
-      stopPolling();
       return;
     }
     if (!silent) {
@@ -247,26 +269,61 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
     }
     try {
       final data = await _repo.getMonitor(_id);
+      if (!mounted) return;
+      final latest = _ref.read(vpsDetailProvider).detail;
+      final latestId = latest?['id'] ?? latest?['ID'];
+      if (latestId != null && latestId.toString() != _id.toString()) return;
       _ref.read(vpsDetailProvider.notifier).applyMonitorUpdate(data);
-      final cpu = _toDouble(data['cpu']);
-      final memory = _toDouble(data['memory']);
+      if (data['monitor_error'] != null &&
+          data['monitor_error'] != false &&
+          data['monitor_error'] != '') {
+        state = state.copyWith(loading: false, error: '监控数据暂不可用');
+        return;
+      }
+      final cpu = double.tryParse('${data['cpu']}');
+      final memory = double.tryParse('${data['memory']}');
+      final storage = double.tryParse('${data['storage']}');
+      if (cpu == null || memory == null || !cpu.isFinite || !memory.isFinite) {
+        state = state.copyWith(loading: false, error: '监控数据不完整');
+        return;
+      }
+
       final trafficIn =
-          _toDouble(data['bytes_in'] ?? data['in_bytes'] ?? data['rx_bytes'] ?? data['in']) /
-              1024;
+          _toDouble(
+            data['bytes_in'] ??
+                data['in_bytes'] ??
+                data['rx_bytes'] ??
+                data['in'],
+          ) *
+          8 /
+          1000000;
       final trafficOut =
-          _toDouble(data['bytes_out'] ?? data['out_bytes'] ?? data['tx_bytes'] ?? data['out']) /
-              1024;
+          _toDouble(
+            data['bytes_out'] ??
+                data['out_bytes'] ??
+                data['tx_bytes'] ??
+                data['out'],
+          ) *
+          8 /
+          1000000;
+      if (!mounted) return;
       state = state.copyWith(
         loading: false,
         error: null,
         cpu: state.cpu.push(cpu),
         memory: state.memory.push(memory),
+        storage: storage != null && storage.isFinite
+            ? state.storage.push(storage)
+            : state.storage,
         trafficIn: state.trafficIn.push(trafficIn),
         trafficOut: state.trafficOut.push(trafficOut),
       );
     } catch (e) {
+      if (!mounted) return;
       final message = e.toString().toLowerCase();
-      if (message.contains('401') || message.contains('invalid token') || message.contains('unauthorized')) {
+      if (message.contains('401') ||
+          message.contains('invalid token') ||
+          message.contains('unauthorized')) {
         stopPolling();
       }
       if (!silent) {

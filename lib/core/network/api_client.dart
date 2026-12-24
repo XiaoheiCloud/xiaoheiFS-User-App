@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
-import 'package:pretty_dio_logger/pretty_dio_logger.dart';
 import '../config/api_config.dart';
 import '../storage/storage_service.dart';
 import 'api_interceptors.dart';
@@ -8,6 +8,8 @@ import 'api_interceptors.dart';
 /// 封装Dio实例，配置基础设置和拦截器
 class ApiClient {
   late final Dio _dio;
+  final _sessionExpiry = StreamController<void>.broadcast();
+  Stream<void> get sessionExpiry => _sessionExpiry.stream;
   static ApiClient? _instance;
 
   ApiClient._internal() {
@@ -45,21 +47,12 @@ class ApiClient {
   /// 设置拦截器
   void _setupInterceptors() {
     // 认证拦截器 - 添加Token
-    _dio.interceptors.add(AuthInterceptor());
+    _dio.interceptors.add(
+      AuthInterceptor(onSessionExpired: () => _sessionExpiry.add(null)),
+    );
 
     // 错误处理拦截器
     _dio.interceptors.add(ErrorInterceptor());
-
-    // 日志拦截器 - 仅在Debug模式
-    _dio.interceptors.add(PrettyDioLogger(
-      requestHeader: true,
-      requestBody: true,
-      responseBody: true,
-      responseHeader: false,
-      error: true,
-      compact: true,
-      maxWidth: 90,
-    ));
   }
 
   /// 更新基础URL（用于用户切换服务器）

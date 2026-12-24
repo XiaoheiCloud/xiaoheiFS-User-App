@@ -1,4 +1,9 @@
-import 'dart:async';
+import 'renew_dialog.dart';
+import '../../widgets/common/console_dialog.dart';
+import '../../widgets/common/desk.dart';
+import '../../widgets/common/console_panel.dart';
+import '../../../core/utils/instance_display.dart';
+import 'network_dialog.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -18,9 +23,12 @@ import '../../providers/catalog_provider.dart';
 import '../../providers/refresh_provider.dart';
 import '../../providers/site_provider.dart';
 import '../../providers/vps_provider.dart';
+import '../../widgets/common/console_header.dart';
 import '../../widgets/charts/line_chart.dart';
 import '../../widgets/common/empty_state.dart';
 import '../../widgets/common/status_tag.dart';
+
+enum _ResourceChange { delete, restore }
 
 class VpsDetailPage extends ConsumerStatefulWidget {
   final int id;
@@ -31,16 +39,38 @@ class VpsDetailPage extends ConsumerStatefulWidget {
 }
 
 class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const int _maxPasswordLength = 128;
-  static const int _maxPortMappingNameLength = 100;
   static const int _maxRefundReasonLength = 500;
 
-  late final TabController _tabController;
+  late TabController _tabController;
+  List<int> _sections = [0, 1, 2, 3, 4, 5, 6];
+  int get _section => _sections[_tabController.index];
+  void _configureTabs(Map<String, dynamic> row) {
+    const features = {
+      2: 'firewall',
+      3: 'port_mapping',
+      4: 'snapshot',
+      5: 'backup',
+    };
+    final available = [
+      for (int i = 0; i < 7; i++)
+        if (!features.containsKey(i) || instanceSupports(row, features[i]!)) i,
+    ];
+    if (available.join() == _sections.join()) return;
+    final index = available.indexOf(_section);
+    _tabController.removeListener(_handleTabChanged);
+    _tabController.dispose();
+    _sections = available;
+    _tabController = TabController(
+      length: available.length,
+      initialIndex: index < 0 ? 0 : index,
+      vsync: this,
+    )..addListener(_handleTabChanged);
+  }
+
   ProviderSubscription<RefreshEvent?>? _refreshSub;
-  Timer? _portCandidateTimer;
-  List<int> _portCandidates = [];
-  bool _portCandidatesLoading = false;
+  bool _handledAction = false;
   bool _showOsPassword = false;
   bool _showPanelPassword = false;
   String _currentRoute = '';
@@ -48,14 +78,13 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 7, vsync: this);
     _tabController.addListener(_handleTabChanged);
 
     Future.microtask(() {
       ref.read(vpsDetailProvider.notifier).fetch(widget.id);
       ref.read(catalogProvider.notifier).fetchCatalog();
       ref.read(siteProvider.notifier).fetchSettings();
-      ref.read(vpsMonitorStateProvider(widget.id).notifier);
     });
 
     _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (
@@ -74,14 +103,19 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     _refreshSub?.close();
     _tabController.removeListener(_handleTabChanged);
     _tabController.dispose();
-    _portCandidateTimer?.cancel();
-    ref.read(vpsMonitorStateProvider(widget.id).notifier).stopPolling();
     super.dispose();
   }
 
   void _handleTabChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_section != 0) {
+        _showPanelPassword = false;
+        _showOsPassword = false;
+      }
+    });
     if (_tabController.indexIsChanging) return;
-    _refreshSecurityTabIfNeeded(_tabController.index);
+    _refreshSecurityTabIfNeeded(_section);
   }
 
   void _refreshSecurityTabIfNeeded(int index) {
@@ -93,27 +127,45 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
       ref.invalidate(vpsSnapshotsProvider(widget.id));
     } else if (index == 5) {
       ref.invalidate(vpsBackupsProvider(widget.id));
+    } else if (index == 6) {
+      ref.invalidate(vpsTasksProvider(widget.id));
     }
   }
 
   Future<void> _refreshCurrentPage() async {
     await ref.read(vpsDetailProvider.notifier).fetch(widget.id);
     await ref.read(vpsMonitorStateProvider(widget.id).notifier).fetchOnce();
-    _refreshSecurityTabIfNeeded(_tabController.index);
+    _refreshSecurityTabIfNeeded(_section);
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(vpsMonitorStateProvider(widget.id).notifier);
     _currentRoute = GoRouterState.of(context).matchedLocation;
-    final detail = ref.watch(vpsDetailProvider.select((s) => s.detail));
+    final raw = ref.watch(vpsDetailProvider.select((s) => s.detail));
+    final detail = '${raw?['id'] ?? raw?['ID']}' == '${widget.id}' ? raw : null;
+    ref.watch(catalogProvider.select((s) => s.systemImages));
+    if (detail != null && !_handledAction) {
+      _handledAction = true;
+      final action = GoRouterState.of(context).uri.queryParameters['action'];
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && action != null) _choose(action);
+      });
+    }
     final loading = ref.watch(vpsDetailProvider.select((s) => s.loading));
     final error = ref.watch(vpsDetailProvider.select((s) => s.error));
 
     return Scaffold(
-      body: detail == null && loading
+      body: detail == null && error == null
           ? const Center(child: CircularProgressIndicator())
           : detail == null && error != null
-          ? Center(child: Text(error))
+          ? Center(
+              child: TextButton(
+                onPressed: () =>
+                    ref.read(vpsDetailProvider.notifier).fetch(widget.id),
+                child: const Text('加载实例失败，点击重试'),
+              ),
+            )
           : _buildContent(context, detail ?? {}, loading),
     );
   }
@@ -123,6 +175,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     Map<String, dynamic> detail,
     bool loading,
   ) {
+    _configureTabs(detail);
     final spec = _resolveSpec(detail);
     final access = _parseAccessInfo(detail);
     final resolvedStatus = _resolveStatus(detail);
@@ -130,53 +183,232 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     final emergencyEligible = _isEmergencyRenewEligible(detail, siteSettings);
     final isExpiringSoon = _isExpiringSoon(detail['expire_at']?.toString());
 
-    return Column(
-      children: [
-        _buildHeader(
-          context,
-          detail,
-          spec,
-          resolvedStatus,
-          emergencyEligible,
-          loading,
-        ),
-        TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.center,
-          onTap: _refreshSecurityTabIfNeeded,
-          tabs: const [
-            Tab(text: '总览'),
-            Tab(text: '实时监控'),
-            Tab(text: '防火墙'),
-            Tab(text: '端口映射'),
-            Tab(text: '快照'),
-            Tab(text: '备份'),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final short = box.maxHeight < 425;
+        return NestedScrollView(
+          headerSliverBuilder: (_, _) => [
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  const ConsoleHeader('实例详情'),
+                  if (!short)
+                    _buildHeader(
+                      context,
+                      detail,
+                      spec,
+                      resolvedStatus,
+                      emergencyEligible,
+                      loading,
+                    ),
+                  Material(
+                    color: Theme.of(context).colorScheme.surface,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      child: LayoutBuilder(
+                        builder: (ctx, c) {
+                          const tabs = [
+                            '概览',
+                            '实时监控',
+                            '防火墙',
+                            '端口映射',
+                            '快照',
+                            '备份',
+                            '操作记录',
+                          ];
+                          final columns = c.maxWidth < 320
+                              ? 3
+                              : c.maxWidth >= 650
+                              ? 7
+                              : 4;
+                          final items = [
+                            for (final (i, title)
+                                in _sections
+                                    .map((index) => tabs[index])
+                                    .indexed)
+                              InkWell(
+                                onTap: () => _tabController.animateTo(i),
+                                child: Container(
+                                  width: short ? 88 : c.maxWidth / columns,
+                                  height: 36,
+                                  alignment: Alignment.center,
+                                  decoration: _tabController.index == i
+                                      ? BoxDecoration(
+                                          color: AppColors.primary.withValues(
+                                            alpha: .06,
+                                          ),
+                                          border: const Border(
+                                            bottom: BorderSide(
+                                              color: AppColors.primary,
+                                              width: 2,
+                                            ),
+                                          ),
+                                        )
+                                      : null,
+                                  child: Text(
+                                    title,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: _tabController.index == i
+                                          ? Theme.of(ctx).colorScheme.primary
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ];
+                          return short
+                              ? SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(children: items),
+                                )
+                              : Wrap(children: items);
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
-        ),
-        Expanded(
-          child: TabBarView(
+          body: TabBarView(
             controller: _tabController,
             children: [
-              _buildOverviewTab(
-                context,
-                detail,
-                spec,
-                access,
-                resolvedStatus,
-                emergencyEligible,
-                isExpiringSoon,
-              ),
-              _buildMonitorTab(context, detail, resolvedStatus, isExpiringSoon),
-              _buildFirewall(context),
-              _buildPorts(context),
-              _buildSnapshots(context),
-              _buildBackups(context),
+              for (final section in _sections)
+                KeyedSubtree(
+                  key: ValueKey(section),
+                  child: switch (section) {
+                    0 => _buildOverviewTab(
+                      context,
+                      detail,
+                      spec,
+                      access,
+                      resolvedStatus,
+                      isExpiringSoon,
+                    ),
+                    1 => _buildMonitorTab(),
+                    2 => _buildFirewall(context),
+                    3 => _buildPorts(context),
+                    4 => _buildSnapshots(context),
+                    5 => _buildBackups(context),
+                    _ => _history(),
+                  },
+                ),
             ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _history() {
+    if (_section != 6) return const SizedBox.shrink();
+    final tasks = ref.watch(vpsTasksProvider(widget.id));
+    return DeskList(
+      children: [
+        ConsolePanel(
+          title: '操作记录',
+          action: IconButton(
+            onPressed: () => ref.invalidate(vpsTasksProvider(widget.id)),
+            icon: const Icon(Icons.refresh),
+          ),
+          child: tasks.when(
+            data: (items) => items.isEmpty
+                ? const Text('暂无操作记录')
+                : Column(
+                    children: [
+                      for (final item in items)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            "${item['action'] ?? '—'} · ${item['status'] ?? '—'}",
+                          ),
+                          subtitle: Text(
+                            DateFormatter.formatIso(
+                              item['created_at']?.toString(),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => const Text('记录读取失败，请刷新重试'),
           ),
         ),
       ],
     );
+  }
+
+  Future<void> _choose(String action) async {
+    final row = ref.read(vpsDetailProvider).detail ?? {};
+    if ((instanceStatus(row) == 'locked' || row['locked'] == true) &&
+        !['refresh', 'ticket', 'renew', 'emergency', 'refund'].contains(action))
+      return;
+    final feature = const {
+      'password': 'reset_password',
+      'reinstall': 'reinstall',
+      'resize': 'resize',
+      'refund': 'refund',
+    }[action];
+    if (feature != null && !instanceSupports(row, feature)) return;
+    switch (action) {
+      case 'vnc':
+        if (instanceSupports(row, 'vnc'))
+          await _openRedirectInBrowser('vnc', actionLabel: 'VNC');
+      case 'ticket':
+        context.go('/console/tickets?new=1&vps=${widget.id}');
+      case 'panel':
+        if (instanceSupports(row, 'panel_login')) await _openPanel();
+      case 'connect':
+        await _openRemote();
+      case 'renew':
+        await _openRenewDialog(context);
+      case 'resize':
+        await _openResizeDialog(context);
+      case 'reinstall':
+        await _openReinstallDialog(context);
+      case 'refund':
+        await _openRefundDialog(context);
+      case 'password':
+        await _openResetPasswordDialog(context);
+      case 'emergency':
+        await _submitEmergencyRenew();
+      case 'refresh':
+        await _refreshCurrentPage();
+      case 'start':
+      case 'shutdown':
+      case 'reboot':
+        final name = const {
+          'start': '开机',
+          'shutdown': '关机',
+          'reboot': '重启',
+        }[action]!;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => ConsoleDialog(
+            title: '确认$name',
+            confirm: '确认$name',
+            onSubmit: () => Navigator.pop(ctx, true),
+            children: [
+              Text(action == 'start' ? '确认启动当前实例？' : '${name}会暂时中断当前实例的服务。'),
+            ],
+          ),
+        );
+        if (ok != true || !mounted) return;
+        final repo = ref.read(vpsRepositoryProvider);
+        await _operate(
+          context,
+          () => switch (action) {
+            'start' => repo.start(widget.id),
+            'shutdown' => repo.shutdown(widget.id),
+            _ => repo.reboot(widget.id),
+          },
+          '已提交${name}请求',
+        );
+    }
   }
 
   Widget _buildHeader(
@@ -187,155 +419,182 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     bool emergencyRenewEligible,
     bool loading,
   ) {
-    final name = detail['name'] ?? detail['Name'] ?? '加载中...';
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-
-    final surface = Theme.of(context).colorScheme.surface;
-    final borderColor = Theme.of(
-      context,
-    ).colorScheme.outlineVariant.withOpacity(0.5);
-
-    final primary = AppColors.primary;
-    final actionTextStyle = const TextStyle(
-      fontWeight: FontWeight.w600,
-      fontSize: 15,
+    final cs = Theme.of(context).colorScheme;
+    final running = resolvedStatus == 'running';
+    final canStart = ['stopped', 'error'].contains(resolvedStatus);
+    final locked =
+        resolvedStatus == 'locked' || detail['locked'] == true || loading;
+    final style = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 34),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      visualDensity: VisualDensity.standard,
+      textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 13),
     );
-    final pillPadding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8);
-    final pillShape = const StadiumBorder();
-
-    final primaryButtonStyle = ElevatedButton.styleFrom(
-      backgroundColor: primary,
-      foregroundColor: Colors.white,
-      elevation: 0,
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-
-    final dangerButtonStyle = ElevatedButton.styleFrom(
-      backgroundColor: AppColors.danger,
-      foregroundColor: Colors.white,
-      elevation: 0,
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-
-    final outlineButtonStyle = OutlinedButton.styleFrom(
-      foregroundColor: primary,
-      side: BorderSide(color: primary.withOpacity(0.6)),
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(0, 8, 0, 4),
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-      decoration: BoxDecoration(
-        color: surface.withOpacity(0.92),
-        border: Border(bottom: BorderSide(color: borderColor)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Icon(Icons.dns, size: 20, color: AppColors.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '$name',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                    color: onSurface,
+              Row(
+                children: [
+                  ColoredBox(
+                    color: cs.primary.withValues(alpha: .07),
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: DeskIcon('Server', size: 28, color: cs.primary),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '${detail['name'] ?? detail['Name'] ?? '—'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            StatusTag.vps(resolvedStatus),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        InkWell(
+                          onTap: () => _copyText('${widget.id}', '实例 ID'),
+                          child: Row(
+                            children: [
+                              Text(
+                                '实例 ID　${widget.id} ',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                              const Icon(Icons.copy, size: 14),
+                              Expanded(
+                                child: Text(
+                                  '　${instanceRegion(detail)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              StatusTag.vps(resolvedStatus),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 5,
+                    child: FilledButton(
+                      style: style.copyWith(
+                        backgroundColor: WidgetStatePropertyAll(
+                          locked || (!running && !canStart)
+                              ? cs.outlineVariant
+                              : cs.primary,
+                        ),
+                        foregroundColor: const WidgetStatePropertyAll(
+                          Colors.white,
+                        ),
+                      ),
+                      onPressed: locked || (!running && !canStart)
+                          ? null
+                          : running
+                          ? _openRemote
+                          : () => _choose('start'),
+                      child: Text(canStart ? '开机' : '远程登录'),
+                    ),
+                  ),
+                  if (running) ...[
+                    const SizedBox(width: 5),
+                    Expanded(
+                      flex: 4,
+                      child: OutlinedButton(
+                        style: style,
+                        onPressed: locked ? null : () => _choose('reboot'),
+                        child: const Text('重启'),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 5),
+                  Expanded(
+                    flex: 4,
+                    child: OutlinedButton(
+                      style: style,
+                      onPressed: loading ? null : () => _choose('renew'),
+                      child: const Text('续费'),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    flex: 6,
+                    child: PopupMenuButton<String>(
+                      onSelected: _choose,
+                      itemBuilder: (_) => [
+                        for (final e in {
+                          if (!locked &&
+                              instanceSupports(detail, 'panel_login'))
+                            'panel': '管理面板',
+                          if (!locked && instanceSupports(detail, 'vnc'))
+                            'vnc': 'VNC',
+                          'refresh': '刷新状态',
+                          'ticket': '提交工单',
+                          if (!locked) ...{
+                            if (resolvedStatus == 'running') 'shutdown': '关机',
+                            if (instanceSupports(detail, 'reinstall'))
+                              'reinstall': '重装系统',
+                            if (instanceSupports(detail, 'reset_password'))
+                              'password': '重置密码',
+                            if (_resizeEnabled()) 'resize': '变更配置',
+                          },
+                          if (instanceSupports(detail, 'refund'))
+                            'refund': '申请退款',
+                          if (emergencyRenewEligible) 'emergency': '紧急续费',
+                        }.entries)
+                          PopupMenuItem(value: e.key, child: Text(e.value)),
+                      ],
+                      child: Container(
+                        alignment: Alignment.center,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          border: Border.all(color: cs.outlineVariant),
+                        ),
+                        child: const FittedBox(
+                          child: Row(
+                            children: [
+                              Text('更多操作', style: TextStyle(fontSize: 13)),
+                              Icon(Icons.keyboard_arrow_down, size: 15),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _buildMetaChip('ID', '${detail['id'] ?? ''}'),
-              _buildMetaChip('${spec.cpu}核', ''),
-              _buildMetaChip('${spec.memoryGb}GB', ''),
-              _buildMetaChip('${spec.diskGb}GB', ''),
-              _buildMetaChip(
-                spec.bandwidthMbps > 0 ? '${spec.bandwidthMbps}Mbps' : '-',
-                '',
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              ElevatedButton.icon(
-                style: primaryButtonStyle,
-                onPressed: () => _openPanel(),
-                icon: const Icon(Icons.api_outlined, size: 18),
-                label: const Text('控制面板'),
-              ),
-              OutlinedButton.icon(
-                style: outlineButtonStyle,
-                onPressed: () => _openRenewDialog(context),
-                icon: const Icon(Icons.sync, size: 18),
-                label: const Text('续费'),
-              ),
-              if (emergencyRenewEligible)
-                ElevatedButton.icon(
-                  style: dangerButtonStyle,
-                  onPressed: () => _submitEmergencyRenew(),
-                  icon: const Icon(Icons.sync, size: 18),
-                  label: const Text('紧急续费'),
-                ),
-              OutlinedButton.icon(
-                style: outlineButtonStyle,
-                onPressed: () => _openRemote(),
-                icon: const Icon(Icons.computer, size: 18),
-                label: const Text('远程'),
-              ),
-              OutlinedButton.icon(
-                style: outlineButtonStyle,
-                onPressed: loading ? null : _refreshCurrentPage,
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('刷新'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMetaChip(String label, String value) {
-    final text = value.isEmpty ? label : '$label $value';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(
-          alpha: Theme.of(context).colorScheme.brightness == Brightness.light
-              ? 0.88
-              : 0.35,
         ),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant.withValues(
-            alpha: Theme.of(context).colorScheme.brightness == Brightness.light
-                ? 0.38
-                : 0.3,
-          ),
-        ),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
       ),
     );
   }
@@ -346,289 +605,154 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     _SpecInfo spec,
     _AccessInfo access,
     String resolvedStatus,
-    bool emergencyEligible,
     bool isExpiringSoon,
   ) {
     final systemLabel = _resolveSystemLabel(detail);
     final remainingText = _formatRemaining(detail['expire_at']?.toString());
     final createdAt = DateFormatter.formatIso(detail['created_at']?.toString());
     final expireAt = DateFormatter.formatIso(detail['expire_at']?.toString());
-    final monthlyPrice = MoneyFormatter.format(
-      _toDouble(detail['monthly_price']),
-    );
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 1100;
-        final cardGap = 16.0;
-        final content = isWide
-            ? Column(
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          children: [
-                            _buildCard(
-                              title: '实例信息',
-                              icon: Icons.dns,
-                              child: _buildInstanceInfo(
-                                detail,
-                                access,
-                                resolvedStatus,
-                                remainingText,
-                                systemLabel,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            _buildCard(
-                              title: '电源操作',
-                              icon: Icons.power,
-                              child: _buildPowerActions(),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(width: cardGap),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            _buildCard(
-                              title: '实例监控',
-                              icon: Icons.show_chart,
-                              child: _buildMonitorSummary(spec),
-                            ),
-                            const SizedBox(height: 16),
-                            _buildCard(
-                              title: '时间与价格',
-                              icon: Icons.calendar_today,
-                              child: _buildTimePrice(
-                                createdAt: createdAt,
-                                expireAt: expireAt,
-                                remainingText: remainingText,
-                                isExpiringSoon: isExpiringSoon,
-                                monthlyPrice: monthlyPrice,
-                                emergencyEligible: emergencyEligible,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  _buildCard(
-                    title: '连接信息',
-                    icon: Icons.security,
-                    child: _buildConnectionInfo(detail, access, systemLabel),
-                  ),
-                ],
-              )
-            : Column(
-                children: [
-                  _buildCard(
-                    title: '实例信息',
-                    icon: Icons.dns,
-                    child: _buildInstanceInfo(
-                      detail,
-                      access,
-                      resolvedStatus,
-                      remainingText,
-                      systemLabel,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildCard(
-                    title: '实例监控',
-                    icon: Icons.show_chart,
-                    child: _buildMonitorSummary(spec),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildCard(
-                    title: '电源操作',
-                    icon: Icons.power,
-                    child: _buildPowerActions(),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildCard(
-                    title: '时间与价格',
-                    icon: Icons.calendar_today,
-                    child: _buildTimePrice(
-                      createdAt: createdAt,
-                      expireAt: expireAt,
-                      remainingText: remainingText,
-                      isExpiringSoon: isExpiringSoon,
-                      monthlyPrice: monthlyPrice,
-                      emergencyEligible: emergencyEligible,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildCard(
-                    title: '连接信息',
-                    icon: Icons.security,
-                    child: _buildConnectionInfo(detail, access, systemLabel),
-                  ),
-                ],
-              );
-
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: isWide
-              ? Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1200),
-                    child: content,
-                  ),
-                )
-              : content,
-        );
-      },
-    );
-  }
-
-  Widget _buildCard({
-    required String title,
-    required IconData icon,
-    required Widget child,
-    String? unit,
-  }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: AppColors.primary, size: 18),
-                const SizedBox(width: 8),
-                Text(
-                  title,
+    final monthlyPrice = detail['monthly_price'] == null
+        ? '–'
+        : MoneyFormatter.format(_toDouble(detail['monthly_price']));
+    final locked = resolvedStatus == 'locked' || detail['locked'] == true;
+    final ip = instanceIp(detail);
+    final destroy = int.tryParse('${detail['destroy_in_days']}');
+    Widget line(
+      String title,
+      String value, {
+      String? action,
+      VoidCallback? tap,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 91,
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Flexible(child: Text(value, style: const TextStyle(fontSize: 13))),
+          if (action != null)
+            InkWell(
+              onTap: tap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                child: Text(
+                  action,
                   style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    color: AppColors.primary,
                   ),
                 ),
-                const Spacer(),
-                if (unit != null && unit.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHighest.withValues(
-                        alpha: 0.9,
-                      ),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: colorScheme.outlineVariant.withValues(
-                          alpha: 0.75,
-                        ),
-                      ),
-                    ),
-                    child: Text(
-                      unit,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-              ],
+              ),
             ),
-            const SizedBox(height: 16),
-            child,
-          ],
-        ),
+        ],
       ),
     );
-  }
-
-  Widget _buildInstanceInfo(
-    Map<String, dynamic> detail,
-    _AccessInfo access,
-    String resolvedStatus,
-    String remainingText,
-    String systemLabel,
-  ) {
-    final region = detail['region'] ?? detail['Region'] ?? '-';
-    return Column(
+    return DeskList(
       children: [
-        _infoRow('实例状态', StatusTag.vps(resolvedStatus)),
-        _infoRow(
-          '远程IP',
-          Row(
+        ConsolePanel(
+          title: '实例信息',
+          action: ConsoleLink(
+            '提交工单',
+            '/console/tickets?new=1&vps=${widget.id}',
+          ),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(access.remoteIp.isEmpty ? '-' : access.remoteIp),
+              line('地域与线路', instanceRegion(detail)),
+              line(
+                '操作系统',
+                systemLabel,
+                action: !locked && instanceSupports(detail, 'reinstall')
+                    ? '重装'
+                    : null,
+                tap: () => _choose('reinstall'),
               ),
-              IconButton(
-                onPressed: access.remoteIp.isEmpty
-                    ? null
-                    : () => _copyText(access.remoteIp, '远程IP'),
-                icon: const Icon(Icons.copy, size: 16),
+              line(
+                '实例规格',
+                '${spec.cpu} 核 ${spec.memoryGb} GB',
+                action: !locked && _resizeEnabled() ? '变更配置' : null,
+                tap: () => _choose('resize'),
+              ),
+              line('系统盘', '${spec.diskGb} GB'),
+              line(
+                '公网带宽',
+                spec.bandwidthMbps > 0
+                    ? '${spec.bandwidthMbps} Mbps'
+                    : '- Mbps',
+              ),
+              line(
+                '公网 IP',
+                ip,
+                action: ['', '-', '—'].contains(ip) ? null : '复制',
+                tap: () => _copyText(ip, '公网 IP'),
               ),
             ],
           ),
         ),
-        _infoRow(
-          '剩余天数',
-          Text(
-            remainingText,
-            style: TextStyle(
-              color: remainingText.contains('天') ? null : AppColors.warning,
-            ),
+        const SizedBox(height: 12),
+        ConsolePanel(
+          title: '资源监控',
+          action: TextButton(
+            onPressed: () => _tabController.animateTo(1),
+            child: const Text('查看监控 ›'),
           ),
+          child: _buildMonitorSummary(spec),
         ),
-        _infoRow(
-          '系统密码',
-          Row(
+        const SizedBox(height: 12),
+
+        ConsolePanel(
+          title: '远程登录',
+          action: const ConsoleLink('连接指南', '/tutorials/connect'),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  _showOsPassword
-                      ? (access.osPassword.isEmpty ? '-' : access.osPassword)
-                      : '••••••••',
+              _connectionRow(
+                Icons.terminal,
+                _isWindowsOS(systemLabel) ? '远程桌面 RDP' : '本地 SSH',
+                _isWindowsOS(systemLabel) ? '使用远程桌面客户端登录' : '使用终端连接 Linux 实例',
+                locked || resolvedStatus != 'running' ? null : _openRemote,
+              ),
+              if (instanceSupports(detail, 'vnc'))
+                _connectionRow(
+                  Icons.desktop_windows_outlined,
+                  'VNC 控制台',
+                  '查看启动画面，排查系统故障',
+                  locked ? null : () => _choose('vnc'),
                 ),
-              ),
-              IconButton(
-                onPressed: access.osPassword.isEmpty
-                    ? null
-                    : () => _copyText(access.osPassword, '密码'),
-                icon: const Icon(Icons.copy, size: 16),
-              ),
-              IconButton(
-                onPressed: () =>
-                    setState(() => _showOsPassword = !_showOsPassword),
-                icon: Icon(
-                  _showOsPassword ? Icons.visibility_off : Icons.visibility,
-                  size: 16,
-                ),
-              ),
-              TextButton(
-                onPressed: () => _openResetPasswordDialog(context),
-                child: const Text('修改'),
-              ),
             ],
           ),
         ),
-        _infoRow('区域', Text('$region')),
-        _infoRow(
-          '操作系统',
-          Row(
+        const SizedBox(height: 12),
+        ConsolePanel(
+          title: '登录信息',
+          action: instanceSupports(detail, 'reset_password')
+              ? TextButton(
+                  onPressed: locked ? null : () => _choose('password'),
+                  child: const Text('重置密码'),
+                )
+              : null,
+          child: _buildConnectionInfo(detail, access, systemLabel),
+        ),
+        const SizedBox(height: 12),
+        ConsolePanel(
+          title: '计费信息',
+          action: TextButton(
+            onPressed: () => _choose('renew'),
+            child: const Text('立即续费 ›'),
+          ),
+          child: Column(
             children: [
-              Expanded(child: Text(systemLabel)),
-              TextButton(
-                onPressed: () => _openReinstallDialog(context),
-                child: const Text('重装'),
-              ),
+              line('计费方式', '包年包月 · $monthlyPrice / 月'),
+              line('创建时间', createdAt),
+              line('到期时间', expireAt),
+              _simpleInfo('剩余时间', remainingText, highlight: isExpiringSoon),
+              if (destroy != null)
+                line('自动删除', destroy > 0 ? '$destroy 天后' : '已到自动删除时间'),
             ],
           ),
         ),
@@ -636,265 +760,133 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     );
   }
 
-  Widget _buildPowerActions() {
-    final baseStyle = OutlinedButton.styleFrom(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      textStyle: const TextStyle(fontWeight: FontWeight.w600),
-    );
-
-    return Row(
+  Widget _connectionRow(
+    IconData icon,
+    String title,
+    String desc,
+    VoidCallback? open,
+  ) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(
       children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            style: baseStyle.copyWith(
-              foregroundColor: MaterialStateProperty.all(AppColors.success),
-              side: MaterialStateProperty.all(
-                BorderSide(color: AppColors.success.withOpacity(0.6)),
-              ),
-            ),
-            onPressed: () => _operate(
-              context,
-              () => ref.read(vpsRepositoryProvider).start(widget.id),
-              '已触发开机',
-            ),
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('启动'),
-          ),
-        ),
+        Icon(icon, size: 22, color: AppColors.primary),
         const SizedBox(width: 10),
         Expanded(
-          child: OutlinedButton.icon(
-            style: baseStyle.copyWith(
-              foregroundColor: MaterialStateProperty.all(AppColors.warning),
-              side: MaterialStateProperty.all(
-                BorderSide(color: AppColors.warning.withOpacity(0.6)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 3),
+              Text(
+                desc,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            onPressed: () => _operate(
-              context,
-              () => ref.read(vpsRepositoryProvider).shutdown(widget.id),
-              '已触发关机',
-            ),
-            icon: const Icon(Icons.power_settings_new),
-            label: const Text('关机'),
+            ],
           ),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: OutlinedButton.icon(
-            style: baseStyle.copyWith(
-              foregroundColor: MaterialStateProperty.all(AppColors.info),
-              side: MaterialStateProperty.all(
-                BorderSide(color: AppColors.info.withOpacity(0.6)),
-              ),
-            ),
-            onPressed: () => _operate(
-              context,
-              () => ref.read(vpsRepositoryProvider).reboot(widget.id),
-              '已触发重启',
-            ),
-            icon: const Icon(Icons.restart_alt),
-            label: const Text('重启'),
-          ),
-        ),
+        const SizedBox(width: 6),
+        OutlinedButton(onPressed: open, child: const Text('连接')),
       ],
-    );
-  }
+    ),
+  );
 
   Widget _buildMonitorSummary(_SpecInfo spec) {
-    return Consumer(
-      builder: (context, ref, _) {
-        final monitor = ref.watch(vpsMonitorStateProvider(widget.id));
-        final cpu = monitor.cpu.values.isNotEmpty
-            ? monitor.cpu.values.last
-            : 0.0;
-        final memory = monitor.memory.values.isNotEmpty
-            ? monitor.memory.values.last
-            : 0.0;
-        final trafficIn = monitor.trafficIn.values.isNotEmpty
-            ? monitor.trafficIn.values.last
-            : 0.0;
-        final trafficOut = monitor.trafficOut.values.isNotEmpty
-            ? monitor.trafficOut.values.last
-            : 0.0;
-
-        return Column(
+    final monitor = ref.watch(vpsMonitorStateProvider(widget.id));
+    Widget gauge(
+      String name,
+      String capacity,
+      VpsMonitorSeries series,
+      Color color, {
+      double maximum = 100,
+    }) {
+      final pct = series.values.isEmpty || maximum <= 0
+          ? null
+          : series.values.last * 100 / maximum;
+      return Expanded(
+        child: Column(
           children: [
-            _monitorItem('CPU', cpu, '${spec.cpu}核', _cpuColor(cpu)),
-            const SizedBox(height: 12),
-            _monitorItem(
-              '内存',
-              memory,
-              '${spec.memoryGb}GB',
-              _memoryColor(memory),
+            SizedBox.square(
+              dimension: 78,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned.fill(
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: CircularProgressIndicator(
+                        value: ((pct ?? 0) / 100).clamp(0, 1),
+                        strokeWidth: 6,
+                        strokeCap: StrokeCap.round,
+                        color: color,
+                        backgroundColor: color.withValues(alpha: .12),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    pct == null ? '–' : '${pct.round()}%',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 12),
-            _networkItem(trafficIn, trafficOut),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _monitorItem(String label, double value, String spec, Color color) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
+            const SizedBox(height: 10),
             Text(
-              label,
-              style: const TextStyle(fontSize: 13, color: AppColors.gray600),
+              name,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12),
             ),
-            const Spacer(),
+            SizedBox(
+              height: 28,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final v in series.values)
+                    Container(
+                      color: color,
+                      width: 2,
+                      margin: const EdgeInsets.symmetric(horizontal: .5),
+                      height: maximum <= 0
+                          ? 2
+                          : (v / maximum * 28).clamp(2, 28),
+                    ),
+                ],
+              ),
+            ),
             Text(
-              '${value.toStringAsFixed(0)}%',
+              capacity,
               style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: color,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 12,
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              spec,
-              style: const TextStyle(fontSize: 12, color: AppColors.gray500),
             ),
           ],
         ),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: value.clamp(0, 100) / 100,
-            minHeight: 6,
-            backgroundColor: Theme.of(context)
-                .colorScheme
-                .surfaceContainerHighest
-                .withValues(
-                  alpha:
-                      Theme.of(context).colorScheme.brightness ==
-                          Brightness.light
-                      ? 0.9
-                      : 0.62,
-                ),
-            color: color,
-          ),
-        ),
-      ],
-    );
-  }
+      );
+    }
 
-  Widget _networkItem(double trafficIn, double trafficOut) {
     return Row(
-      children: [
-        const Icon(Icons.cloud_download, size: 16, color: AppColors.gray500),
-        const SizedBox(width: 6),
-        Text(
-          '${trafficIn.toStringAsFixed(0)} Mbps',
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(width: 16),
-        const Icon(Icons.cloud_upload, size: 16, color: AppColors.gray500),
-        const SizedBox(width: 6),
-        Text(
-          '${trafficOut.toStringAsFixed(0)} Mbps',
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTimePrice({
-    required String createdAt,
-    required String expireAt,
-    required String remainingText,
-    required bool isExpiringSoon,
-    required String monthlyPrice,
-    required bool emergencyEligible,
-  }) {
-    final resizeEnabled = _resizeEnabled();
-    final pillPadding = const EdgeInsets.symmetric(
-      horizontal: 14,
-      vertical: 10,
-    );
-    final pillShape = const StadiumBorder();
-    final actionTextStyle = const TextStyle(fontWeight: FontWeight.w600);
-
-    final primaryButtonStyle = ElevatedButton.styleFrom(
-      backgroundColor: AppColors.primary,
-      foregroundColor: Colors.white,
-      elevation: 0,
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-
-    final dangerButtonStyle = ElevatedButton.styleFrom(
-      backgroundColor: AppColors.danger,
-      foregroundColor: Colors.white,
-      elevation: 0,
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-
-    final outlineButtonStyle = OutlinedButton.styleFrom(
-      foregroundColor: AppColors.primary,
-      side: BorderSide(color: AppColors.primary.withOpacity(0.6)),
-      shape: pillShape,
-      padding: pillPadding,
-      textStyle: actionTextStyle,
-    );
-    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _simpleInfo('创建时间', createdAt),
-        _simpleInfo('到期时间', expireAt, highlight: isExpiringSoon),
-        _simpleInfo(
-          '剩余天数',
-          remainingText,
-          highlight: remainingText.contains('天') && isExpiringSoon,
+        gauge('CPU 使用率', '${spec.cpu} 核', monitor.cpu, const Color(0xff1265ed)),
+        gauge(
+          '内存使用率',
+          '${spec.memoryGb} GB',
+          monitor.memory,
+          const Color(0xffef9418),
         ),
-        _simpleInfo('当前价格', '$monthlyPrice /月', highlight: true),
-        const Divider(height: 24),
-        Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          children: [
-            ElevatedButton.icon(
-              style: primaryButtonStyle,
-              onPressed: () => _openRenewDialog(context),
-              icon: const Icon(Icons.sync),
-              label: const Text('续费'),
-            ),
-            if (emergencyEligible)
-              ElevatedButton.icon(
-                style: dangerButtonStyle,
-                onPressed: () => _submitEmergencyRenew(),
-                icon: const Icon(Icons.sync),
-                label: const Text('紧急续费'),
-              ),
-            if (resizeEnabled)
-              OutlinedButton.icon(
-                style: outlineButtonStyle,
-                onPressed: () => _openResizeDialog(context),
-                icon: const Icon(Icons.vertical_align_top),
-                label: const Text('升降配'),
-              ),
-            OutlinedButton.icon(
-              style: outlineButtonStyle.copyWith(
-                foregroundColor: MaterialStateProperty.all(AppColors.danger),
-                side: MaterialStateProperty.all(
-                  BorderSide(color: AppColors.danger.withOpacity(0.6)),
-                ),
-              ),
-              onPressed: () => _openRefundDialog(context),
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('退款'),
-            ),
-          ],
+        gauge(
+          '入站带宽使用率',
+          spec.bandwidthMbps > 0 ? '${spec.bandwidthMbps} Mbps' : '- Mbps',
+          monitor.trafficIn,
+          const Color(0xff00a68a),
+          maximum: spec.bandwidthMbps.toDouble(),
         ),
       ],
     );
@@ -905,231 +897,152 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     _AccessInfo access,
     String systemLabel,
   ) {
-    final isWindows = _isWindowsOS(systemLabel);
-    final remote = access.remoteIp.isEmpty ? '-' : access.remoteIp;
+    final windows = _isWindowsOS(systemLabel);
+    final locked =
+        _resolveStatus(detail) == 'locked' || detail['locked'] == true;
+    final remote = _splitRemote(access, windows);
+    final address = remote.host.isEmpty
+        ? ''
+        : '${remote.host.contains(':') ? '[${remote.host}]' : remote.host}:${remote.port}';
+    Widget entry(
+      String label,
+      String value, {
+      bool visible = true,
+      VoidCallback? toggle,
+    }) {
+      final canRead = !locked && visible;
+      return _infoRow(
+        label,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                value.isEmpty
+                    ? '–'
+                    : canRead
+                    ? value
+                    : '••••••••',
+              ),
+            ),
+            if (value.isNotEmpty && toggle != null)
+              IconButton(
+                tooltip: visible ? '隐藏$label' : '显示$label',
+                onPressed: locked ? null : toggle,
+                icon: Icon(
+                  visible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  size: 17,
+                ),
+              ),
+            if (value.isNotEmpty)
+              IconButton(
+                tooltip: '复制$label',
+                onPressed: locked ? null : () => _copyText(value, label),
+                icon: const Icon(Icons.copy, size: 16),
+              ),
+          ],
+        ),
+      );
+    }
+
     return Column(
       children: [
-        _infoRow('操作系统', Text(systemLabel)),
-        _infoRow(
-          '远程地址',
-          Row(
-            children: [
-              Expanded(child: Text(remote)),
-              IconButton(
-                onPressed: remote == '-'
-                    ? null
-                    : () => _copyText(remote, '远程地址'),
-                icon: const Icon(Icons.copy, size: 16),
-              ),
-            ],
-          ),
-        ),
-        _infoRow('系统用户', Text(isWindows ? 'Administrator' : 'root')),
-        _infoRow(
+        _infoRow('连接方式', Text(windows ? '远程桌面（RDP）' : 'SSH')),
+        entry('远程地址', address),
+        entry('系统用户', windows ? 'Administrator' : 'root'),
+        entry(
           '系统密码',
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _showOsPassword
-                      ? (access.osPassword.isEmpty ? '-' : access.osPassword)
-                      : '••••••••',
-                ),
-              ),
-              IconButton(
-                onPressed: access.osPassword.isEmpty
-                    ? null
-                    : () => _copyText(access.osPassword, '系统密码'),
-                icon: const Icon(Icons.copy, size: 16),
-              ),
-              IconButton(
-                onPressed: () =>
-                    setState(() => _showOsPassword = !_showOsPassword),
-                icon: Icon(
-                  _showOsPassword ? Icons.visibility_off : Icons.visibility,
-                  size: 16,
-                ),
-              ),
-              TextButton(
-                onPressed: () => _openResetPasswordDialog(context),
-                child: const Text('修改'),
-              ),
-            ],
-          ),
+          access.osPassword,
+          visible: _showOsPassword,
+          toggle: () => setState(() => _showOsPassword = !_showOsPassword),
         ),
-        _infoRow('面板用户', Text(detail['name']?.toString() ?? '-')),
-        _infoRow(
-          '面板密码',
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _showPanelPassword
-                      ? (access.panelPassword.isEmpty
-                            ? '-'
-                            : access.panelPassword)
-                      : '••••••••',
-                ),
-              ),
-              IconButton(
-                onPressed: () =>
-                    setState(() => _showPanelPassword = !_showPanelPassword),
-                icon: Icon(
-                  _showPanelPassword ? Icons.visibility_off : Icons.visibility,
-                  size: 16,
-                ),
-              ),
-            ],
+        if (instanceSupports(detail, 'panel_login')) ...[
+          entry('面板用户', detail['name']?.toString() ?? ''),
+          entry(
+            '面板密码',
+            access.panelPassword,
+            visible: _showPanelPassword,
+            toggle: () =>
+                setState(() => _showPanelPassword = !_showPanelPassword),
           ),
-        ),
+        ],
       ],
     );
   }
 
-  Widget _buildMonitorTab(
-    BuildContext context,
-    Map<String, dynamic> detail,
-    String resolvedStatus,
-    bool isExpiringSoon,
-  ) {
-    return Consumer(
-      builder: (context, ref, _) {
-        final monitor = ref.watch(vpsMonitorStateProvider(widget.id));
-        final cpuValues = monitor.cpu.values;
-        final memoryValues = monitor.memory.values;
-        final currentCpu = cpuValues.isNotEmpty ? cpuValues.last : 0.0;
-        final currentMemory = memoryValues.isNotEmpty ? memoryValues.last : 0.0;
-        final perfScore = 100 - (currentCpu + currentMemory) / 2;
-        final gaugeValue = perfScore.clamp(0, 100).toDouble();
-
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final maxWidth = constraints.maxWidth;
-            final columns = maxWidth >= 1280 ? 3 : (maxWidth >= 760 ? 2 : 1);
-            final cardWidth = columns == 1
-                ? maxWidth
-                : (maxWidth - (columns - 1) * 16) / columns;
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Wrap(
-                spacing: 16,
-                runSpacing: 16,
-                children: [
-                  SizedBox(
-                    width: maxWidth,
-                    child: _buildCard(
-                      title: '系统表现',
-                      icon: Icons.security,
-                      child: _buildPerfPanel(
-                        resolvedStatus,
-                        detail,
-                        isExpiringSoon,
-                        gaugeValue,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: cardWidth,
-                    child: _buildCard(
-                      title: 'CPU',
-                      icon: Icons.show_chart,
-                      unit: '%',
-                      child: LineChart(
-                        values: monitor.cpu.values,
-                        labels: monitor.cpu.labels,
-                        lineColor: AppColors.primary,
-                        height: 160,
-                        enablePointSelection: true,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: cardWidth,
-                    child: _buildCard(
-                      title: 'IO',
-                      icon: Icons.cloud_upload,
-                      unit: 'KBps',
-                      child: LineChart(
-                        values: monitor.trafficOut.values,
-                        labels: monitor.trafficOut.labels,
-                        lineColor: AppColors.warning,
-                        height: 160,
-                        enablePointSelection: true,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: cardWidth,
-                    child: _buildCard(
-                      title: '网络',
-                      icon: Icons.cloud_download,
-                      unit: 'KBps',
-                      child: LineChart(
-                        values: monitor.trafficIn.values,
-                        labels: monitor.trafficIn.labels,
-                        lineColor: AppColors.success,
-                        height: 160,
-                        enablePointSelection: true,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: cardWidth,
-                    child: _buildCard(
-                      title: '内存',
-                      icon: Icons.memory,
-                      unit: '%',
-                      child: LineChart(
-                        values: monitor.memory.values,
-                        labels: monitor.memory.labels,
-                        lineColor: AppColors.info,
-                        height: 160,
-                        enablePointSelection: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildPerfPanel(
-    String resolvedStatus,
-    Map<String, dynamic> detail,
-    bool isExpiringSoon,
-    double gaugeValue,
-  ) {
-    final systemLabel = _resolveSystemLabel(detail);
-    final expireAt = DateFormatter.formatIso(detail['expire_at']?.toString());
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _simpleInfo(
-                '实例状态',
-                resolvedStatus.isEmpty ? '-' : resolvedStatus,
-              ),
-              _simpleInfo('操作系统', systemLabel),
-              _simpleInfo('到期时间', expireAt, highlight: isExpiringSoon),
-            ],
-          ),
+  Widget _buildMonitorTab() {
+    final monitor = ref.watch(vpsMonitorStateProvider(widget.id));
+    Widget chart(
+      String title,
+      VpsMonitorSeries series,
+      Color color, {
+      String unit = '%',
+    }) => Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ConsolePanel(
+        title: title,
+        caption: unit,
+        action: Text(
+          series.values.isEmpty ? '—' : series.values.last.toStringAsFixed(2),
+          style: TextStyle(color: color),
         ),
-        _PerfGauge(value: gaugeValue),
+        child: series.values.isEmpty
+            ? const SizedBox(height: 120, child: Center(child: Text('暂无监控数据')))
+            : LineChart(
+                values: series.values,
+                labels: series.labels,
+                lineColor: color,
+                height: 160,
+                enablePointSelection: true,
+              ),
+      ),
+    );
+    return DeskList(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                monitor.error ?? '实时监控',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: monitor.loading
+                  ? null
+                  : () => ref
+                        .read(vpsMonitorStateProvider(widget.id).notifier)
+                        .fetchOnce(),
+              icon: const DeskIcon('Refresh', size: 15),
+              label: const Text('刷新'),
+            ),
+          ],
+        ),
+        chart('CPU 使用率', monitor.cpu, const Color(0xff1265ed)),
+        chart('内存使用率', monitor.memory, const Color(0xffef9418)),
+        chart(
+          '网络吞吐 · 入站',
+          monitor.trafficIn,
+          const Color(0xff00a68a),
+          unit: 'Mbps',
+        ),
+        chart(
+          '网络吞吐 · 出站',
+          monitor.trafficOut,
+          const Color(0xff0064ea),
+          unit: 'Mbps',
+        ),
+        chart('磁盘使用率', monitor.storage, const Color(0xff775ce0)),
       ],
     );
   }
 
   Widget _buildFirewall(BuildContext context) {
     final firewallAsync = ref.watch(vpsFirewallProvider(widget.id));
-    return _buildTabFabShell(
+    return _resourcePanel(
+      '防火墙',
+      '添加规则',
       body: firewallAsync.when(
         data: (items) {
           final rules = items.map(_normalizeFirewallRule).toList();
@@ -1140,7 +1053,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
             },
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              padding: const EdgeInsets.all(14),
               children: [
                 if (rules.isEmpty)
                   const EmptyState(
@@ -1173,6 +1086,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                         int.parse('${rule['id']}'),
                                       ),
                                   '已删除',
+                                  confirm: _ResourceChange.delete,
                                 );
                                 ref.invalidate(vpsFirewallProvider(widget.id));
                               },
@@ -1187,13 +1101,15 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text(e.toString())),
       ),
-      onPressed: () => _openFirewallDialog(context),
+      onPressed: () => _networkDialog(true),
     );
   }
 
   Widget _buildPorts(BuildContext context) {
     final portsAsync = ref.watch(vpsPortsProvider(widget.id));
-    return _buildTabFabShell(
+    return _resourcePanel(
+      '端口映射',
+      '添加端口映射',
       body: portsAsync.when(
         data: (items) {
           final ports = items.map(_normalizePortMapping).toList();
@@ -1204,7 +1120,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
             },
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              padding: const EdgeInsets.all(14),
               children: [
                 if (ports.isEmpty)
                   const EmptyState(
@@ -1247,6 +1163,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                         int.parse('${item['id']}'),
                                       ),
                                   '已删除',
+                                  confirm: _ResourceChange.delete,
                                 );
                                 ref.invalidate(vpsPortsProvider(widget.id));
                               },
@@ -1261,13 +1178,15 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text(e.toString())),
       ),
-      onPressed: () => _openPortDialog(context),
+      onPressed: () => _networkDialog(false),
     );
   }
 
   Widget _buildSnapshots(BuildContext context) {
     final snapshotAsync = ref.watch(vpsSnapshotsProvider(widget.id));
-    return _buildTabFabShell(
+    return _resourcePanel(
+      '快照',
+      '创建快照',
       body: snapshotAsync.when(
         data: (items) {
           final snapshots = items.map(_normalizeSnapshotItem).toList();
@@ -1278,7 +1197,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
             },
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              padding: const EdgeInsets.all(14),
               children: [
                 if (snapshots.isEmpty)
                   const EmptyState(
@@ -1308,6 +1227,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                             int.parse('${item['id']}'),
                                           ),
                                       '已提交恢复',
+                                      confirm: _ResourceChange.restore,
                                     );
                                   },
                             child: const Text('恢复'),
@@ -1325,6 +1245,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                             int.parse('${item['id']}'),
                                           ),
                                       '已删除',
+                                      confirm: _ResourceChange.delete,
                                     );
                                     ref.invalidate(
                                       vpsSnapshotsProvider(widget.id),
@@ -1360,7 +1281,9 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
 
   Widget _buildBackups(BuildContext context) {
     final backupAsync = ref.watch(vpsBackupsProvider(widget.id));
-    return _buildTabFabShell(
+    return _resourcePanel(
+      '备份',
+      '创建备份',
       body: backupAsync.when(
         data: (items) {
           final backups = items.map(_normalizeBackupItem).toList();
@@ -1371,7 +1294,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
             },
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              padding: const EdgeInsets.all(14),
               children: [
                 if (backups.isEmpty)
                   const EmptyState(
@@ -1401,6 +1324,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                             int.parse('${item['id']}'),
                                           ),
                                       '已提交恢复',
+                                      confirm: _ResourceChange.restore,
                                     );
                                   },
                             child: const Text('恢复'),
@@ -1418,6 +1342,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                                             int.parse('${item['id']}'),
                                           ),
                                       '已删除',
+                                      confirm: _ResourceChange.delete,
                                     );
                                     ref.invalidate(
                                       vpsBackupsProvider(widget.id),
@@ -1451,25 +1376,71 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     );
   }
 
-  Widget _buildTabFabShell({
+  Widget _resourcePanel(
+    String name,
+    String action, {
     required Widget body,
     required VoidCallback onPressed,
   }) {
-    return Stack(
-      children: [
-        Positioned.fill(child: body),
-        Positioned(
-          right: 16,
-          bottom: 16,
-          child: SafeArea(
-            minimum: const EdgeInsets.only(right: 0, bottom: 0),
-            child: FloatingActionButton(
-              onPressed: onPressed,
-              child: const Icon(Icons.add),
+    final row = ref.watch(vpsDetailProvider).detail ?? {};
+    final disabled = instanceStatus(row) == 'locked' || row['locked'] == true;
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Card(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 38),
+                    ),
+                    onPressed: disabled
+                        ? null
+                        : () async {
+                            if (name == '快照' || name == '备份') {
+                              final confirmed = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => ConsoleDialog(
+                                  title: action,
+                                  confirm: '确认创建',
+                                  onSubmit: () => Navigator.pop(ctx, true),
+                                  children: [
+                                    Text(
+                                      "${row['name'] ?? '实例'} · ${_resolveSystemLabel(row)}",
+                                    ),
+                                    const SizedBox(height: 14),
+                                    Text('确认创建此实例的$name吗？'),
+                                  ],
+                                ),
+                              );
+                              if (confirmed != true || !mounted) return;
+                            }
+                            onPressed();
+                          },
+                    icon: const Icon(Icons.add, size: 17),
+                    label: Text(action, style: const TextStyle(fontSize: 13)),
+                  ),
+                ],
+              ),
             ),
-          ),
+            const Divider(),
+            Expanded(child: body),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -1596,7 +1567,8 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
             info['ip'] ??
             info['public_ip'] ??
             info['ipv4'] ??
-            info['Ip'],
+            info['Ip'] ??
+            detail['ip'],
       ),
       remotePort: _toString(
         info['remote_port'] ?? info['port'] ?? info['ssh_port'] ?? info['Port'],
@@ -1661,24 +1633,16 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     return DateFormatter.isExpiringSoon(date, days: 7);
   }
 
-  String _resolveSystemLabel(Map<String, dynamic> detail) {
-    final systemId =
-        detail['system_id'] ?? detail['systemId'] ?? detail['SystemID'];
-    final catalog = ref.read(catalogProvider);
-    final image = catalog.systemImages.firstWhere(
-      (item) => item['id'] == systemId || item['image_id'] == systemId,
-      orElse: () => {},
-    );
-    final label =
-        image['name'] ?? detail['system_name'] ?? detail['system'] ?? '-';
-    return label.toString().isEmpty ? '-' : label.toString();
-  }
+  String _resolveSystemLabel(Map<String, dynamic> detail) =>
+      instanceSystem(detail, ref.read(catalogProvider).systemImages);
 
   bool _isWindowsOS(String label) {
     return label.toLowerCase().contains('windows');
   }
 
   bool _resizeEnabled() {
+    if (!instanceSupports(ref.read(vpsDetailProvider).detail ?? {}, 'resize'))
+      return false;
     final settings = ref.read(siteProvider).settings;
     final value = settings['resize_enabled'];
     if (value == null) return true;
@@ -1730,20 +1694,6 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     }
 
     return true;
-  }
-
-  Color _cpuColor(double value) {
-    if (value >= 90) return AppColors.danger;
-    if (value >= 70) return AppColors.warning;
-    if (value >= 50) return AppColors.primary;
-    return AppColors.success;
-  }
-
-  Color _memoryColor(double value) {
-    if (value >= 90) return AppColors.danger;
-    if (value >= 75) return AppColors.warning;
-    if (value >= 50) return AppColors.primary;
-    return AppColors.success;
   }
 
   Map<String, dynamic> _normalizeFirewallRule(Map<String, dynamic> item) {
@@ -1878,391 +1828,22 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     return text;
   }
 
-  List<int> _normalizeCandidateList(List<dynamic> raw) {
-    final result = <int>[];
-    for (final entry in raw) {
-      if (entry is num) {
-        result.add(entry.toInt());
-      } else if (entry is String) {
-        final parsed = int.tryParse(entry);
-        if (parsed != null) result.add(parsed);
-      } else if (entry is Map) {
-        final value =
-            entry['port'] ?? entry['value'] ?? entry['Port'] ?? entry['Value'];
-        final parsed = int.tryParse(value?.toString() ?? '');
-        if (parsed != null) result.add(parsed);
-      }
-    }
-    return result;
-  }
-
-  Future<void> _openFirewallDialog(BuildContext context) async {
-    String direction = 'In';
-    String protocol = 'tcp';
-    String method = 'allowed';
-    final portController = TextEditingController();
-    final ipController = TextEditingController(text: '0.0.0.0');
-
-    await showDialog(
+  Future<void> _networkDialog(bool firewall) async {
+    final created = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('添加防火墙规则'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<String>(
-              value: direction,
-              decoration: const InputDecoration(labelText: '方向'),
-              items: const [
-                DropdownMenuItem(value: 'In', child: Text('入站')),
-                DropdownMenuItem(value: 'Out', child: Text('出站')),
-              ],
-              onChanged: (v) => direction = v ?? 'In',
-            ),
-            DropdownButtonFormField<String>(
-              value: protocol,
-              decoration: const InputDecoration(labelText: '协议'),
-              items: const [
-                DropdownMenuItem(value: 'tcp', child: Text('TCP')),
-                DropdownMenuItem(value: 'udp', child: Text('UDP')),
-              ],
-              onChanged: (v) => protocol = v ?? 'tcp',
-            ),
-            DropdownButtonFormField<String>(
-              value: method,
-              decoration: const InputDecoration(labelText: '策略'),
-              items: const [
-                DropdownMenuItem(value: 'allowed', child: Text('允许')),
-                DropdownMenuItem(value: 'denied', child: Text('拒绝')),
-              ],
-              onChanged: (v) => method = v ?? 'allowed',
-            ),
-            TextField(
-              controller: portController,
-              decoration: const InputDecoration(labelText: '端口'),
-            ),
-            TextField(
-              controller: ipController,
-              decoration: const InputDecoration(labelText: 'IP'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(AppStrings.cancel),
-          ),
-          TextButton(
-            onPressed: () async {
-              if (portController.text.trim().isEmpty) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('请输入端口')));
-                return;
-              }
-              if (ipController.text.trim().isEmpty) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('请输入IP')));
-                return;
-              }
-              await _operate(
-                context,
-                () =>
-                    ref.read(vpsRepositoryProvider).addFirewallRule(widget.id, {
-                      'direction': direction,
-                      'protocol': protocol,
-                      'method': method,
-                      'port': portController.text.trim(),
-                      'ip': ipController.text.trim(),
-                    }),
-                '已添加',
-              );
-              if (context.mounted) Navigator.pop(context);
-              ref.invalidate(vpsFirewallProvider(widget.id));
-            },
-            child: const Text(AppStrings.save),
-          ),
-        ],
-      ),
+      barrierDismissible: false,
+      builder: (_) => NetworkDialog(widget.id, firewall: firewall),
     );
-  }
-
-  Future<void> _openPortDialog(BuildContext context) async {
-    final nameController = TextEditingController();
-    final sportController = TextEditingController();
-    final dportController = TextEditingController();
-
-    void scheduleCandidates(String value, StateSetter setModalState) {
-      _portCandidateTimer?.cancel();
-      _portCandidateTimer = Timer(const Duration(milliseconds: 300), () async {
-        final keyword = value.trim();
-        if (keyword.isEmpty) {
-          if (!mounted) return;
-          setModalState(() {
-            _portCandidates = [];
-            _portCandidatesLoading = false;
-          });
-          return;
-        }
-        if (!mounted) return;
-        setModalState(() {
-          _portCandidatesLoading = true;
-        });
-        try {
-          final rawItems = await ref
-              .read(vpsRepositoryProvider)
-              .listPortCandidates(widget.id, keywords: keyword);
-          final items = _normalizeCandidateList(rawItems);
-          if (!mounted) return;
-          setModalState(() {
-            _portCandidates = items;
-          });
-        } finally {
-          if (!mounted) return;
-          setModalState(() {
-            _portCandidatesLoading = false;
-          });
-        }
-      });
-    }
-
-    await showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
-          title: const Text('添加端口映射'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                maxLength: _maxPortMappingNameLength,
-                decoration: const InputDecoration(labelText: '名称'),
-              ),
-              TextField(
-                controller: sportController,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(
-                  labelText: '外部端口',
-                  hintText: '输入端口后自动匹配',
-                ),
-                onChanged: (value) {
-                  scheduleCandidates(value, setModalState);
-                },
-              ),
-              if (_portCandidatesLoading)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: CircularProgressIndicator(),
-                ),
-              if (_portCandidates.isNotEmpty)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: 6),
-                    const Text(
-                      '可用端口',
-                      style: TextStyle(fontSize: 12, color: AppColors.gray500),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: _portCandidates.take(8).map((value) {
-                        return ActionChip(
-                          label: Text('$value'),
-                          onPressed: () {
-                            setModalState(() {
-                              sportController.text = '$value';
-                              _portCandidates = [];
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                ),
-              TextField(
-                controller: dportController,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(labelText: '目标端口'),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text(AppStrings.cancel),
-            ),
-            TextButton(
-              onPressed: () async {
-                final name = nameController.text.trim();
-                if (name.length > _maxPortMappingNameLength) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('名称长度不能超过 100 个字符')),
-                  );
-                  return;
-                }
-                final sportText = sportController.text.trim();
-                if (sportText.isEmpty ||
-                    !RegExp(r'^\d+$').hasMatch(sportText)) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('外部端口必须是数字')));
-                  return;
-                }
-                final dportText = dportController.text.trim();
-                if (dportText.isEmpty) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('请输入目标端口')));
-                  return;
-                }
-                if (!RegExp(r'^\d+$').hasMatch(dportText)) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('目标端口必须是数字')));
-                  return;
-                }
-                final sport = int.parse(sportText);
-                final dport = int.parse(dportText);
-                if (sport < 1 || sport > 65535) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('外部端口必须在 1-65535 之间')),
-                  );
-                  return;
-                }
-                if (dport < 1 || dport > 65535) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('目标端口必须在 1-65535 之间')),
-                  );
-                  return;
-                }
-                await _operate(
-                  context,
-                  () => ref.read(vpsRepositoryProvider).addPortMapping(
-                    widget.id,
-                    {'name': name, 'sport': sport, 'dport': dport},
-                  ),
-                  '已添加',
-                );
-                if (context.mounted) Navigator.pop(context);
-                ref.invalidate(vpsPortsProvider(widget.id));
-              },
-              child: const Text(AppStrings.save),
-            ),
-          ],
-        ),
-      ),
-    );
+    if (!mounted || created != true) return;
+    _refreshSecurityTabIfNeeded(firewall ? 2 : 3);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已添加')));
   }
 
   Future<void> _openRenewDialog(BuildContext context) async {
-    final catalog = ref.read(catalogProvider);
-    final cycles = catalog.billingCycles
-        .where((c) => c['active'] != false)
-        .toList();
-    int? cycleId = cycles.isNotEmpty ? cycles.first['id'] as int? : null;
-    final qtyController = TextEditingController(text: '1');
-
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('续费'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<int>(
-              value: cycleId,
-              decoration: const InputDecoration(labelText: '周期'),
-              items: cycles
-                  .map(
-                    (e) => DropdownMenuItem<int>(
-                      value: e['id'] as int?,
-                      child: Text(e['name']?.toString() ?? '周期'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) => cycleId = value,
-            ),
-            TextField(
-              controller: qtyController,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(labelText: '数量'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(AppStrings.cancel),
-          ),
-          TextButton(
-            onPressed: () async {
-              final qtyText = qtyController.text.trim();
-              if (qtyText.isEmpty || !RegExp(r'^\d+$').hasMatch(qtyText)) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('数量必须是数字')));
-                return;
-              }
-              final qty = int.parse(qtyText);
-              if (qty <= 0) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('数量必须大于 0')));
-                return;
-              }
-              final cycle = cycles.firstWhere(
-                (e) => e['id'] == cycleId,
-                orElse: () => {},
-              );
-              final months = (cycle['months'] ?? 1) * qty;
-              try {
-                final res = await ref
-                    .read(vpsRepositoryProvider)
-                    .createRenewOrder(widget.id, {'duration_months': months});
-                if (context.mounted) Navigator.pop(context);
-                final orderId =
-                    res['order']?['id'] ??
-                    res['order_id'] ??
-                    res['orderId'] ??
-                    res['id'];
-                if (orderId != null) {
-                  context.go('/console/orders/$orderId');
-                } else if (context.mounted) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('已生成续费订单')));
-                }
-              } on DioException catch (e) {
-                if (e.response?.statusCode == 409) {
-                  final data = e.response?.data ?? {};
-                  final orderId =
-                      data['order']?['id'] ??
-                      data['order_id'] ??
-                      data['orderId'];
-                  if (!context.mounted) return;
-                  await _showConflictDialog(
-                    context,
-                    title: '已有进行中的续费订单',
-                    message: data['message']?.toString() ?? '已有进行中的续费订单',
-                    orderId: orderId,
-                  );
-                  return;
-                }
-                rethrow;
-              }
-            },
-            child: const Text(AppStrings.confirm),
-          ),
-        ],
-      ),
-    );
+    final detail = ref.read(vpsDetailProvider).detail;
+    if (detail != null) await showRenewDialog(context, detail);
   }
 
   Future<void> _openResizeDialog(BuildContext context) async {
@@ -2347,8 +1928,9 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
       final min = _toInt(minRaw);
       final max = _toInt(maxRaw);
       final step = math.max(1, _toInt(stepRaw == null ? 1 : stepRaw));
-      if (min == -1 || max == -1)
+      if (min == -1 || max == -1) {
         return {'disabled': true, 'min': 0, 'max': 0, 'step': 1};
+      }
       final effectiveMin = min > 0 ? min : 0;
       final effectiveMax = max > 0 ? max : fallbackMax;
       return {
@@ -2651,238 +2233,249 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
       }
     }
 
+    var submitting = false;
     await showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, setModalState) {
+          void clearQuote(String _) => setModalState(() {
+            quote = null;
+            quoteError = null;
+          });
+          void updateQuote(VoidCallback fn) {
+            if (context.mounted) setModalState(fn);
+          }
+
           final rules = addonRule(findPkg(targetPackageId));
           String helper(Map<String, dynamic> r) {
             if (r['disabled'] == true) return '当前线路不支持该附加项调整';
             return '范围 ${_toInt(r['min'])}-${_toInt(r['max'])}，步长 ${_toInt(r['step'])}';
           }
 
-          return AlertDialog(
-            title: const Text('升降配'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
-                    initialValue:
-                        '${pkgLabel(currentPackage)} /月费 ${MoneyFormatter.format(_toDouble(currentPackage['monthly_price']))}',
-                    decoration: const InputDecoration(labelText: '当前套餐'),
-                    enabled: false,
-                  ),
-                  DropdownButtonFormField<int>(
-                    value: targetPackageId,
-                    decoration: const InputDecoration(labelText: '目标套餐'),
-                    selectedItemBuilder: (ctx) => packageOptions
-                        .map(
-                          (e) => Text(
-                            pkgLabel(e),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        )
-                        .toList(),
-                    items: packageOptions
-                        .map(
-                          (e) => DropdownMenuItem<int>(
-                            value: _toInt(e['id']),
-                            enabled: !pkgDisabled(e),
-                            child: Text(
-                              '${pkgLabel(e)} /月费 ${MoneyFormatter.format(_toDouble(e['monthly_price']))}',
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) => setModalState(() {
-                      targetPackageId = value;
-                      resetAddons = false;
-                      scheduleMode = 'now';
-                      scheduledAtController.clear();
-                      quote = null;
-                      quoteError = null;
-                      resetMin(addonRule(findPkg(targetPackageId)));
-                    }),
-                  ),
-                  SwitchListTile(
-                    title: const Text('重置附加项'),
-                    value: resetAddons,
-                    onChanged: (v) => setModalState(() {
-                      resetAddons = v;
-                      if (v) resetMin(rules);
-                      quote = null;
-                      quoteError = null;
-                    }),
-                  ),
-                  TextField(
-                    controller: addCoresController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      labelText: '追加 CPU 核心',
-                      helperText: helper(rules['add_cores']!),
-                    ),
-                    enabled:
-                        !resetAddons && rules['add_cores']?['disabled'] != true,
-                  ),
-                  TextField(
-                    controller: addMemController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      labelText: '追加内存(GB)',
-                      helperText: helper(rules['add_mem_gb']!),
-                    ),
-                    enabled:
-                        !resetAddons &&
-                        rules['add_mem_gb']?['disabled'] != true,
-                  ),
-                  TextField(
-                    controller: addDiskController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      labelText: '追加磁盘(GB)',
-                      helperText: helper(rules['add_disk_gb']!),
-                    ),
-                    enabled:
-                        !resetAddons &&
-                        rules['add_disk_gb']?['disabled'] != true,
-                  ),
-                  TextField(
-                    controller: addBwController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      labelText: '追加带宽(Mbps)',
-                      helperText: helper(rules['add_bw_mbps']!),
-                    ),
-                    enabled:
-                        !resetAddons &&
-                        rules['add_bw_mbps']?['disabled'] != true,
-                  ),
-                  DropdownButtonFormField<String>(
-                    value: scheduleMode,
-                    decoration: const InputDecoration(labelText: '执行方式'),
-                    items: const [
-                      DropdownMenuItem(value: 'now', child: Text('立即执行')),
-                      DropdownMenuItem(value: 'scheduled', child: Text('定时执行')),
-                    ],
-                    onChanged: (value) =>
-                        setModalState(() => scheduleMode = value ?? 'now'),
-                  ),
-                  if (scheduleMode == 'scheduled')
-                    TextField(
-                      controller: scheduledAtController,
-                      decoration: const InputDecoration(
-                        labelText: '执行时间 (YYYY-MM-DD HH:mm:ss)',
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  if (quoteLoading) const LinearProgressIndicator(minHeight: 2),
-                  if (quote != null)
-                    Text(
-                      '本周期需支付: ${MoneyFormatter.format(_toDouble(quote?['charge_amount'] ?? quote?['chargeAmount']))}',
-                    ),
-                  if (quoteError != null && quoteError!.isNotEmpty)
-                    Text(
-                      quoteError!,
-                      style: const TextStyle(color: AppColors.danger),
-                    ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text(AppStrings.cancel),
-              ),
-              TextButton(
-                onPressed: () => fetchQuote(setModalState),
-                child: const Text('计算报价'),
-              ),
-              TextButton(
-                onPressed: () async {
-                  if (targetPackageId == null) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('请选择目标套餐')));
-                    return;
-                  }
-                  final targetPkg = findPkg(targetPackageId);
-                  if (targetPkg == null || pkgDisabled(targetPkg)) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('目标套餐无法满足当前磁盘容量，无法切换')),
+          return ConsoleDialog(
+            title: '变更配置',
+            confirm: '生成变更订单',
+            busy: submitting || quoteLoading,
+            onSubmit: () async {
+              if (targetPackageId == null) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('请选择目标套餐')));
+                return;
+              }
+              final targetPkg = findPkg(targetPackageId);
+              if (targetPkg == null || pkgDisabled(targetPkg)) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('目标套餐无法满足当前磁盘容量，无法切换')),
+                );
+                return;
+              }
+              final submitRules = addonRule(targetPkg);
+              final addonSpec = resetAddons
+                  ? minAddonSpec(submitRules)
+                  : readAddonSpec(submitRules, showError: true);
+              if (addonSpec == null) return;
+              if (sameTarget(addonSpec)) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('不能选择当前套餐')));
+                return;
+              }
+              if (scheduleMode == 'scheduled' &&
+                  scheduledAtController.text.trim().isEmpty) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('请选择执行时间')));
+                return;
+              }
+              setModalState(() => submitting = true);
+              try {
+                final res = await ref
+                    .read(vpsRepositoryProvider)
+                    .createResizeOrder(
+                      widget.id,
+                      payload(submitRules, addonSpec: addonSpec),
                     );
-                    return;
-                  }
-                  final submitRules = addonRule(targetPkg);
-                  final addonSpec = resetAddons
-                      ? minAddonSpec(submitRules)
-                      : readAddonSpec(submitRules, showError: true);
-                  if (addonSpec == null) return;
-                  if (sameTarget(addonSpec)) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('不能选择当前套餐')));
-                    return;
-                  }
-                  if (scheduleMode == 'scheduled' &&
-                      scheduledAtController.text.trim().isEmpty) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('请选择执行时间')));
-                    return;
-                  }
-                  try {
-                    final res = await ref
-                        .read(vpsRepositoryProvider)
-                        .createResizeOrder(
-                          widget.id,
-                          payload(submitRules, addonSpec: addonSpec),
-                        );
-                    if (context.mounted) Navigator.pop(context);
-                    final orderId =
-                        res['order']?['id'] ??
-                        res['order_id'] ??
-                        res['orderId'] ??
-                        res['id'];
-                    if (orderId != null) {
-                      context.go('/console/orders/$orderId');
-                    } else if (context.mounted) {
-                      final success = scheduleMode == 'scheduled'
-                          ? '已生成升降配订单，将在指定时间执行'
-                          : '已生成升降配订单';
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(success)));
-                    }
-                  } on DioException catch (e) {
-                    if (e.response?.statusCode == 409) {
-                      final data = e.response?.data ?? {};
-                      final orderId =
-                          data['order']?['id'] ??
-                          data['order_id'] ??
-                          data['orderId'];
-                      if (!context.mounted) return;
-                      await _showConflictDialog(
-                        context,
-                        title: '已有进行中的升降配任务/订单',
-                        message:
-                            data['message']?.toString() ?? '已有进行中的升降配任务/订单',
-                        orderId: orderId,
-                      );
-                      return;
-                    }
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(_extractErrorMessage(e))),
-                      );
-                    }
-                  }
-                },
-                child: const Text(AppStrings.confirm),
+                if (!context.mounted) return;
+                Navigator.pop(context);
+                final orderId =
+                    res['order']?['id'] ??
+                    res['order_id'] ??
+                    res['orderId'] ??
+                    res['id'];
+                if (orderId != null) {
+                  if (mounted) this.context.go('/console/orders/$orderId');
+                } else if (context.mounted) {
+                  final success = scheduleMode == 'scheduled'
+                      ? '已生成升降配订单，将在指定时间执行'
+                      : '已生成升降配订单';
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(success)));
+                }
+              } on DioException catch (e) {
+                if (e.response?.statusCode == 409) {
+                  final data = e.response?.data ?? {};
+                  final orderId =
+                      data['order']?['id'] ??
+                      data['order_id'] ??
+                      data['orderId'];
+                  if (!context.mounted) return;
+                  await _showConflictDialog(
+                    context,
+                    title: '已有进行中的升降配任务/订单',
+                    message: data['message']?.toString() ?? '已有进行中的升降配任务/订单',
+                    orderId: orderId,
+                  );
+                  return;
+                }
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(_extractErrorMessage(e))),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted)
+                  setModalState(() => quoteError = _extractErrorMessage(e));
+              } finally {
+                if (context.mounted) setModalState(() => submitting = false);
+              }
+            },
+            children: [
+              TextFormField(
+                initialValue:
+                    '${pkgLabel(currentPackage)} /月费 ${MoneyFormatter.format(_toDouble(currentPackage['monthly_price']))}',
+                decoration: const InputDecoration(labelText: '当前套餐'),
+                enabled: false,
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<int>(
+                initialValue: targetPackageId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '目标套餐'),
+                selectedItemBuilder: (ctx) => packageOptions
+                    .map(
+                      (e) => Text(pkgLabel(e), overflow: TextOverflow.ellipsis),
+                    )
+                    .toList(),
+                items: packageOptions
+                    .map(
+                      (e) => DropdownMenuItem<int>(
+                        value: _toInt(e['id']),
+                        enabled: !pkgDisabled(e),
+                        child: Text(
+                          '${pkgLabel(e)} /月费 ${MoneyFormatter.format(_toDouble(e['monthly_price']))}',
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (value) => setModalState(() {
+                  targetPackageId = value;
+                  resetAddons = false;
+                  scheduleMode = 'now';
+                  scheduledAtController.clear();
+                  quote = null;
+                  quoteError = null;
+                  resetMin(addonRule(findPkg(targetPackageId)));
+                }),
+              ),
+              SwitchListTile(
+                title: const Text('重置附加项'),
+                value: resetAddons,
+                onChanged: (v) => setModalState(() {
+                  resetAddons = v;
+                  if (v) resetMin(rules);
+                  quote = null;
+                  quoteError = null;
+                }),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                onChanged: clearQuote,
+                controller: addCoresController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: '追加 CPU 核心',
+                  helperText: helper(rules['add_cores']!),
+                ),
+                enabled:
+                    !resetAddons && rules['add_cores']?['disabled'] != true,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                onChanged: clearQuote,
+                controller: addMemController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: '追加内存(GB)',
+                  helperText: helper(rules['add_mem_gb']!),
+                ),
+                enabled:
+                    !resetAddons && rules['add_mem_gb']?['disabled'] != true,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                onChanged: clearQuote,
+                controller: addDiskController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: '追加磁盘(GB)',
+                  helperText: helper(rules['add_disk_gb']!),
+                ),
+                enabled:
+                    !resetAddons && rules['add_disk_gb']?['disabled'] != true,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                onChanged: clearQuote,
+                controller: addBwController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: '追加带宽(Mbps)',
+                  helperText: helper(rules['add_bw_mbps']!),
+                ),
+                enabled:
+                    !resetAddons && rules['add_bw_mbps']?['disabled'] != true,
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                initialValue: scheduleMode,
+                decoration: const InputDecoration(labelText: '执行方式'),
+                items: const [
+                  DropdownMenuItem(value: 'now', child: Text('立即执行')),
+                  DropdownMenuItem(value: 'scheduled', child: Text('定时执行')),
+                ],
+                onChanged: (value) =>
+                    setModalState(() => scheduleMode = value ?? 'now'),
+              ),
+              if (scheduleMode == 'scheduled')
+                TextField(
+                  controller: scheduledAtController,
+                  decoration: const InputDecoration(
+                    labelText: '执行时间 (YYYY-MM-DD HH:mm:ss)',
+                  ),
+                ),
+              const SizedBox(height: 8),
+              if (quoteLoading) const LinearProgressIndicator(minHeight: 2),
+              if (quote != null)
+                Text(
+                  '本周期需支付: ${MoneyFormatter.format(_toDouble(quote?['charge_amount'] ?? quote?['chargeAmount']))}',
+                ),
+              if (quoteError != null && quoteError!.isNotEmpty)
+                Text(
+                  quoteError!,
+                  style: const TextStyle(color: AppColors.danger),
+                ),
+
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => fetchQuote(updateQuote),
+                child: const Text('计算报价'),
               ),
             ],
           );
@@ -2938,10 +2531,15 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     }
 
     final options = images
+        .where((item) => (item['enabled'] ?? item['Enabled']) != false)
         .map(
           (item) => {
             'templateId': _toInt(
-              item['image_id'] ?? item['ImageID'] ?? item['templateid'],
+              item['image_id'] ??
+                  item['ImageID'] ??
+                  item['id'] ??
+                  item['ID'] ??
+                  item['templateid'],
             ),
             'name': (item['name'] ?? item['Name'] ?? '镜像').toString(),
           },
@@ -2956,200 +2554,238 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
       return;
     }
 
-    int? templateId = options.first['templateId'] as int?;
-    final passwordController = TextEditingController();
+    if (context.mounted) await _systemDialog(context, options);
+  }
 
-    if (!context.mounted) return;
-    await showDialog(
+  Future<void> _openResetPasswordDialog(BuildContext context) =>
+      _systemDialog(context);
+
+  Future<void> _systemDialog(
+    BuildContext context, [
+    List<Map<String, dynamic>>? images,
+  ]) async {
+    final detail = ref.read(vpsDetailProvider).detail ?? {};
+    if (instanceStatus(detail) == 'locked' || detail['locked'] == true) return;
+    final reinstall = images != null;
+    final options = {
+      for (final row in images ?? <Map<String, dynamic>>[])
+        row['templateId'] as int: row['name'].toString(),
+    };
+    var templateId = options.keys.firstOrNull;
+    var password = reinstall ? _parseAccessInfo(detail).osPassword : '';
+    var visible = false, busy = false;
+    int generation = 0;
+    String? error;
+    final result = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('重装系统'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => ConsoleDialog(
+          title: reinstall ? '重装系统' : '重置密码',
+          confirm: reinstall ? '确认重装' : '确认重置',
+          busy: busy,
+          error: error,
+          onSubmit: password.trim().isEmpty
+              ? null
+              : () async {
+                  final value = password.trim();
+                  final validation = _validateOsPassword(value);
+                  if (validation != null) {
+                    update(() => error = validation);
+                    return;
+                  }
+                  update(() {
+                    busy = true;
+                    error = null;
+                  });
+                  try {
+                    final repo = ref.read(vpsRepositoryProvider);
+                    if (reinstall) {
+                      await repo.resetOs(widget.id, {
+                        'template_id': templateId,
+                        'password': value,
+                      });
+                    } else {
+                      await repo.resetOsPassword(widget.id, {
+                        'password': value,
+                      });
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx, true);
+                  } catch (e) {
+                    if (ctx.mounted)
+                      update(() {
+                        busy = false;
+                        error = _extractErrorMessage(e);
+                      });
+                  }
+                },
           children: [
-            DropdownButtonFormField<int>(
-              value: templateId,
-              decoration: const InputDecoration(labelText: '系统镜像'),
-              items: options
-                  .map(
-                    (e) => DropdownMenuItem<int>(
-                      value: e['templateId'] as int?,
-                      child: Text(e['name']?.toString() ?? '镜像'),
+            if (reinstall) ...[
+              const DialogNote('重装将清除系统盘数据，请先备份重要文件。', warning: true),
+              const SizedBox(height: 16),
+              const FieldTitle('系统镜像'),
+              DropdownButtonFormField<int>(
+                initialValue: templateId,
+                isExpanded: true,
+                items: [
+                  for (final entry in options.entries)
+                    DropdownMenuItem(
+                      value: entry.key,
+                      child: Row(
+                        children: [
+                          SystemIcon(entry.value),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              entry.value,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  )
-                  .toList(),
-              onChanged: (value) => templateId = value,
+                ],
+                onChanged: (id) => update(() => templateId = id),
+              ),
+              const SizedBox(height: 16),
+            ],
+            Row(
+              children: [
+                Expanded(child: Text(reinstall ? '重装密码' : '新密码')),
+                TextButton(
+                  onPressed: () => update(() {
+                    final rng = math.Random.secure();
+                    const groups = [
+                      'abcdefghijkmnpqrstuvwxyz',
+                      'ABCDEFGHJKLMNPQRSTUVWXYZ',
+                      '23456789',
+                      '!@#%_-',
+                    ];
+                    final chars = [
+                      for (int i = 0; i < 12; i++)
+                        groups[i % 4][rng.nextInt(groups[i % 4].length)],
+                    ]..shuffle(rng);
+                    password = chars.join();
+                    generation++;
+                    visible = true;
+                    error = null;
+                  }),
+                  child: const Text('随机生成'),
+                ),
+              ],
             ),
-            TextField(
-              controller: passwordController,
+            TextFormField(
+              key: ValueKey(generation),
+              initialValue: password,
+              autocorrect: false,
+              enableSuggestions: false,
+              obscureText: !visible,
               maxLength: _maxPasswordLength,
-              decoration: const InputDecoration(labelText: '重装密码'),
-              obscureText: true,
+              decoration: InputDecoration(
+                hintText: '请输入系统密码',
+                suffixIcon: IconButton(
+                  tooltip: visible ? '隐藏密码' : '显示密码',
+                  onPressed: () => update(() => visible = !visible),
+                  icon: Icon(
+                    visible
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                ),
+              ),
+              onChanged: (value) => update(() {
+                password = value;
+                error = null;
+              }),
+            ),
+            const Text(
+              '至少 8 位，包含大小写字母、数字、特殊符号中的至少三类。',
+              style: TextStyle(fontSize: 12),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(AppStrings.cancel),
-          ),
-          TextButton(
-            onPressed: () async {
-              if (templateId == null) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('请选择镜像')));
-                return;
-              }
-              if (passwordController.text.trim().length > _maxPasswordLength) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('重装密码长度不能超过 128 个字符')),
-                );
-                return;
-              }
-              await _operate(
-                context,
-                () => ref.read(vpsRepositoryProvider).resetOs(widget.id, {
-                  'template_id': templateId,
-                  'password': passwordController.text.trim(),
-                }),
-                '已放入重装队列',
-              );
-              if (context.mounted) Navigator.pop(context);
-            },
-            child: const Text(AppStrings.confirm),
-          ),
-        ],
       ),
     );
-  }
-
-  Future<void> _openResetPasswordDialog(BuildContext context) async {
-    final detail = ref.read(vpsDetailProvider).detail ?? {};
-    final access = _parseAccessInfo(detail);
-    final passwordController = TextEditingController(text: access.osPassword);
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('重置密码'),
-        content: TextField(
-          controller: passwordController,
-          maxLength: _maxPasswordLength,
-          decoration: const InputDecoration(labelText: '新密码'),
-          obscureText: true,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(AppStrings.cancel),
-          ),
-          TextButton(
-            onPressed: () async {
-              if (passwordController.text.trim().isEmpty) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('请输入密码')));
-                return;
-              }
-              final validation = _validateOsPassword(
-                passwordController.text.trim(),
-              );
-              if (validation != null) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text(validation)));
-                return;
-              }
-              await _operate(
-                context,
-                () => ref.read(vpsRepositoryProvider).resetOsPassword(
-                  widget.id,
-                  {'password': passwordController.text.trim()},
-                ),
-                '密码已更新',
-              );
-              if (context.mounted) Navigator.pop(context);
-            },
-            child: const Text(AppStrings.confirm),
-          ),
-        ],
-      ),
-    );
+    if (result == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(reinstall ? '已放入重装队列' : '已提交密码重置请求')),
+      );
+      ref.read(vpsDetailProvider.notifier).fetch(widget.id);
+    }
   }
 
   Future<void> _openRefundDialog(BuildContext context) async {
-    final reasonController = TextEditingController();
-    await showDialog(
+    var reason = '', busy = false;
+    String? error;
+    final message = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('退款申请'),
-        content: TextField(
-          controller: reasonController,
-          maxLength: _maxRefundReasonLength,
-          decoration: const InputDecoration(labelText: '退款原因'),
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => ConsoleDialog(
+          title: '申请退款',
+          confirm: '提交申请',
+          busy: busy,
+          error: error,
+          onSubmit: reason.trim().isEmpty
+              ? null
+              : () async {
+                  update(() {
+                    busy = true;
+                    error = null;
+                  });
+                  try {
+                    final result = await ref
+                        .read(vpsRepositoryProvider)
+                        .requestRefund(widget.id, {'reason': reason.trim()});
+                    final order =
+                        result['order']?['id'] ??
+                        result['order_id'] ??
+                        result['orderId'];
+                    if (ctx.mounted)
+                      Navigator.pop(
+                        ctx,
+                        order == null ? '已提交退款申请' : '已提交退款申请，订单 #$order',
+                      );
+                  } catch (e) {
+                    if (ctx.mounted)
+                      update(() {
+                        busy = false;
+                        error = _extractErrorMessage(e);
+                      });
+                  }
+                },
+          children: [
+            const FieldTitle('退款原因'),
+            TextField(
+              minLines: 4,
+              maxLines: 6,
+              maxLength: _maxRefundReasonLength,
+              decoration: const InputDecoration(hintText: '请说明遇到的问题及退款原因'),
+              onChanged: (text) => update(() => reason = text),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(AppStrings.cancel),
-          ),
-          TextButton(
-            onPressed: () async {
-              final reason = reasonController.text.trim();
-              if (reason.isEmpty) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('请填写退款原因')));
-                return;
-              }
-              if (reason.length > _maxRefundReasonLength) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('退款原因长度不能超过 500 个字符')),
-                );
-                return;
-              }
-              final res = await ref.read(vpsRepositoryProvider).requestRefund(
-                widget.id,
-                {'reason': reason},
-              );
-              final orderId =
-                  res['order']?['id'] ?? res['order_id'] ?? res['orderId'];
-              if (context.mounted) {
-                Navigator.pop(context);
-                final message = orderId != null
-                    ? '已提交退款申请，订单ID: $orderId'
-                    : '已提交退款申请';
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text(message)));
-              }
-            },
-            child: const Text(AppStrings.confirm),
-          ),
-        ],
       ),
     );
+    if (message != null && context.mounted)
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _submitEmergencyRenew() async {
     final confirmed =
         await showDialog<bool>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('确认紧急续费'),
-            content: const Text(
-              '此功能将自动为您续费一段时间，以保证业务运行状态，正常状况请点击续费按钮而非本按钮。'
-              '此功能仅限管理员无法联系时的紧急情况使用。您一个周期内只有一次点击机会！',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text(AppStrings.cancel),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('确认紧急续费'),
-              ),
+          builder: (ctx) => ConsoleDialog(
+            title: '紧急续费',
+            confirm: '确认紧急续费',
+            onSubmit: () => Navigator.pop(ctx, true),
+            children: [
+              const DialogNote('每个计费周期只能使用一次。', warning: true),
+              const SizedBox(height: 12),
+              const Text('仅在无法联系管理员时使用。系统将临时延长实例使用时间，请尽快正常续费。'),
             ],
           ),
         ) ??
@@ -3166,8 +2802,27 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
   Future<void> _operate(
     BuildContext context,
     Future<void> Function() action,
-    String successMessage,
-  ) async {
+    String successMessage, {
+    _ResourceChange? confirm,
+  }) async {
+    if (confirm != null) {
+      final deleting = confirm == _ResourceChange.delete;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => ConsoleDialog(
+          title: deleting ? '删除资源' : '恢复实例',
+          confirm: deleting ? '确认删除' : '确认恢复',
+          onSubmit: () => Navigator.pop(ctx, true),
+          children: [
+            DialogNote(
+              deleting ? '删除后无法恢复，请确认已选中正确的资源。' : '恢复会覆盖当前实例数据，请先备份重要文件。',
+              warning: true,
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted || confirmed != true) return;
+    }
     try {
       await action();
       if (context.mounted) {
@@ -3261,7 +2916,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     final access = _parseAccessInfo(detail);
     final systemLabel = _resolveSystemLabel(detail);
     final isWindows = _isWindowsOS(systemLabel);
-    final remote = _splitRemote(access);
+    final remote = _splitRemote(access, isWindows);
     if (remote.host.isEmpty || remote.port.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -3276,15 +2931,52 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     final platform = getPlatformUtils();
 
     if (platform.isMobile) {
-      if (password.trim().isNotEmpty) {
-        await Clipboard.setData(ClipboardData(text: password));
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('已复制系统密码')));
-        }
-      }
-      await _openRedirectInBrowser('vnc', actionLabel: '远程连接');
+      var shown = false;
+      await showDialog(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) => ConsoleDialog(
+            title: isWindows ? '远程桌面 RDP' : '本地 SSH',
+            cancel: '关闭',
+            confirm: '复制地址',
+            onSubmit: () => _copyText(
+              '${remote.host.contains(":") ? '[${remote.host}]' : remote.host}:${remote.port}',
+              '远程地址',
+            ),
+            children: [
+              DialogNote(isWindows ? '请在远程桌面客户端输入以下信息。' : '请在 SSH 客户端输入以下信息。'),
+              const SizedBox(height: 14),
+              _infoRow('主机', SelectableText(remote.host)),
+              _infoRow('端口', SelectableText(remote.port)),
+              _infoRow('系统用户', SelectableText(username)),
+              if (password.isNotEmpty)
+                _infoRow(
+                  '系统密码',
+                  Row(
+                    children: [
+                      Expanded(child: Text(shown ? password : '••••••••')),
+                      IconButton(
+                        tooltip: shown ? '隐藏密码' : '显示密码',
+                        onPressed: () => update(() => shown = !shown),
+                        icon: Icon(
+                          shown
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                          size: 17,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '复制密码',
+                        onPressed: () => _copyText(password, '系统密码'),
+                        icon: const Icon(Icons.copy, size: 16),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
       return;
     }
 
@@ -3380,19 +3072,22 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     return false;
   }
 
-  _RemoteHost _splitRemote(_AccessInfo access) {
+  _RemoteHost _splitRemote(_AccessInfo access, bool windows) {
     final raw = access.remoteIp.trim();
-    if (raw.isEmpty) {
-      return _RemoteHost('', access.remotePort);
-    }
-    final lastColon = raw.lastIndexOf(':');
-    if (lastColon > 0 && lastColon < raw.length - 1) {
-      return _RemoteHost(
-        raw.substring(0, lastColon),
-        raw.substring(lastColon + 1),
-      );
-    }
-    return _RemoteHost(raw, access.remotePort);
+    final match = RegExp(
+      r'^(?:\[([^\]]+)\]|([^:]+))(?::([0-9]+))?$',
+    ).firstMatch(raw);
+    final host = match?[1] ?? match?[2] ?? raw;
+    final port =
+        int.tryParse(access.remotePort) ?? int.tryParse(match?[3] ?? '') ?? 0;
+    return _RemoteHost(
+      host,
+      port > 0 && port <= 65535
+          ? '$port'
+          : windows
+          ? '3389'
+          : '22',
+    );
   }
 
   void _downloadRdpFile(String host, String port, String username) {
@@ -3429,30 +3124,20 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     required String message,
     int? orderId,
   }) async {
-    await showDialog(
+    final go = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('我知道了'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              if (orderId != null) {
-                context.go('/console/orders/$orderId');
-              } else {
-                context.go('/console/orders');
-              }
-            },
-            child: Text(orderId != null ? '去订单详情' : '去订单列表'),
-          ),
-        ],
+      builder: (ctx) => ConsoleDialog(
+        title: title,
+        cancel: '我知道了',
+        confirm: orderId != null ? '去订单详情' : '去订单列表',
+        onSubmit: () => Navigator.pop(ctx, true),
+        children: [Text(message)],
       ),
     );
+    if (go == true && context.mounted)
+      context.go(
+        orderId == null ? '/console/orders' : '/console/orders/$orderId',
+      );
   }
 }
 
@@ -3490,107 +3175,4 @@ class _RemoteHost {
   final String host;
   final String port;
   const _RemoteHost(this.host, this.port);
-}
-
-class _PerfGauge extends StatelessWidget {
-  final double value;
-
-  const _PerfGauge({required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    final label = value >= 80
-        ? '优'
-        : value >= 60
-        ? '良'
-        : value >= 40
-        ? '中'
-        : '差';
-    final color = value >= 80
-        ? AppColors.success
-        : value >= 60
-        ? AppColors.primary
-        : value >= 40
-        ? AppColors.warning
-        : AppColors.danger;
-
-    return Column(
-      children: [
-        CustomPaint(
-          size: const Size(120, 60),
-          painter: _GaugePainter(value: value, color: color),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: color,
-          ),
-        ),
-        const Text(
-          '系统表现',
-          style: TextStyle(fontSize: 12, color: AppColors.gray500),
-        ),
-      ],
-    );
-  }
-}
-
-class _GaugePainter extends CustomPainter {
-  final double value;
-  final Color color;
-
-  _GaugePainter({required this.value, required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height);
-    final radius = size.width / 2;
-
-    final basePaint = Paint()
-      ..color = AppColors.gray200
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 8;
-
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -math.pi,
-      math.pi,
-      false,
-      basePaint,
-    );
-
-    final sweep = (value.clamp(0, 100) / 100) * math.pi;
-    final valuePaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 8;
-
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -math.pi,
-      sweep,
-      false,
-      valuePaint,
-    );
-
-    final needleAngle = -math.pi + sweep;
-    final needlePaint = Paint()
-      ..color = AppColors.gray700
-      ..strokeWidth = 2;
-
-    final needleEnd = Offset(
-      center.dx + (radius - 6) * math.cos(needleAngle),
-      center.dy + (radius - 6) * math.sin(needleAngle),
-    );
-    canvas.drawLine(center, needleEnd, needlePaint);
-    canvas.drawCircle(center, 3, needlePaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _GaugePainter oldDelegate) {
-    return oldDelegate.value != value || oldDelegate.color != color;
-  }
 }

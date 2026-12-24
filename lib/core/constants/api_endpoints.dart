@@ -86,6 +86,7 @@ class ApiEndpoints {
 
   // VPS
   static const String vps = '$v1/vps';
+  static String vpsTasks(int id) => '$v1/vps/$id/tasks';
   static String vpsDetail(int id) => '$v1/vps/$id';
   static String vpsRefresh(int id) => '$v1/vps/$id/refresh';
   static String vpsStart(int id) => '$v1/vps/$id/start';

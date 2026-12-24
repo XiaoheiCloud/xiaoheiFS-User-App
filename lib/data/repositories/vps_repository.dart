@@ -21,9 +21,20 @@ class VpsRepository {
     return [];
   }
 
+  Future<List<Map<String, dynamic>>> tasks(int id) async {
+    final response = await _dio.get(ApiEndpoints.vpsTasks(id));
+    final data = ensureMap(response.data);
+    return (data['items'] as List? ?? []).map(ensureMap).toList();
+  }
+
   Future<Map<String, dynamic>> getDetail(int id) async {
     final response = await _dio.get(ApiEndpoints.vpsDetail(id));
-    return ensureMap(response.data);
+    final body = ensureMap(response.data);
+    final detail = body['instance'] is Map ? ensureMap(body['instance']) : body;
+    if ("${detail['id'] ?? detail['ID']}" != '$id') {
+      throw const FormatException('未找到对应实例');
+    }
+    return detail;
   }
 
   Future<void> refresh(int id) async {
@@ -183,6 +194,7 @@ class VpsRepository {
 
     final response = await _dio.get(
       path,
+      queryParameters: const {'format': 'json'},
       options: Options(
         followRedirects: false,
         validateStatus: (_) => true,

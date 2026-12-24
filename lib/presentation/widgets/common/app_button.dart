@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../../../core/constants/app_colors.dart';
 
 /// 通用按钮组件
@@ -25,7 +26,7 @@ class AppButton extends StatelessWidget {
     this.textColor,
     this.width,
     this.height,
-    this.borderRadius = 8,
+    this.borderRadius = 2,
   });
 
   @override

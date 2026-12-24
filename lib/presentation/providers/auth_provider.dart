@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/api_client.dart';
 import '../../core/storage/storage_service.dart';
@@ -31,7 +33,14 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
 });
 
 final authProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
-  return AuthNotifier(ref.read(authRepositoryProvider));
+  final notifier = AuthNotifier(ref.read(authRepositoryProvider));
+  final expiry = ApiClient.instance.sessionExpiry.listen((_) {
+    notifier.expireSession();
+  });
+  ref.onDispose(expiry.cancel);
+  final lifecycle = AppLifecycleListener(onResume: notifier.refreshUser);
+  ref.onDispose(lifecycle.dispose);
+  return notifier;
 });
 
 class AuthNotifier extends StateNotifier<AuthState> {
@@ -48,7 +57,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
         final user = await _authRepository.getMe();
         state = AuthState(status: AuthStatus.authenticated, user: user);
       } catch (_) {
-        state = const AuthState(status: AuthStatus.unauthenticated);
+        if (!mounted) return;
+        if (_authRepository.isLoggedIn()) {
+          state = const AuthState(status: AuthStatus.authenticated);
+          _retry();
+        } else {
+          state = const AuthState(status: AuthStatus.unauthenticated);
+        }
       }
     } else {
       state = const AuthState(status: AuthStatus.unauthenticated);
@@ -93,6 +108,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         // Keep login response user as fallback when profile endpoint is temporarily unavailable.
       }
 
+      if (!_authRepository.isLoggedIn()) throw Exception('未取得有效登录凭证，请重新登录');
       state = AuthState(status: AuthStatus.authenticated, user: user);
     } catch (e) {
       state = AuthState(status: AuthStatus.error, error: e.toString());
@@ -111,17 +127,40 @@ class AuthNotifier extends StateNotifier<AuthState> {
     return url;
   }
 
+  void expireSession() {
+    VpsMonitorNotifier.stopAllActivePolling();
+    state = const AuthState(status: AuthStatus.unauthenticated);
+  }
+
   Future<void> logout() async {
     VpsMonitorNotifier.stopAllActivePolling();
     await _authRepository.logout();
     state = const AuthState(status: AuthStatus.unauthenticated);
   }
 
+  Timer? _timer;
+  void _retry() {
+    _timer?.cancel();
+    if (mounted && _authRepository.isLoggedIn()) {
+      _timer = Timer(const Duration(seconds: 20), refreshUser);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
   Future<void> refreshUser() async {
+    _timer?.cancel();
+    if (!state.isAuthenticated || !_authRepository.isLoggedIn()) return;
     try {
       final user = await _authRepository.getMe();
-      state = state.copyWith(user: user);
-    } catch (_) {}
+      if (mounted && state.isAuthenticated) state = state.copyWith(user: user);
+    } catch (_) {
+      _retry();
+    }
   }
 
   Future<void> updateUserInfo(Map<String, dynamic> data) async {

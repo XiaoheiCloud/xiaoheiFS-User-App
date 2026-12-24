@@ -1,11 +1,14 @@
-import 'dart:ui';
-
+import '../../providers/cart_provider.dart';
+import '../../widgets/common/desk.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
+
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_strings.dart';
+import '../../../core/constants/console_theme.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/avatar_url.dart';
 import '../../providers/auth_provider.dart';
@@ -32,60 +35,6 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
   bool _pendingResetHistory = false;
   bool _navigatingFromHistoryBack = false;
 
-  BoxDecoration _glassDecoration(
-    ColorScheme colorScheme, {
-    bool top = false,
-    bool bottom = false,
-  }) {
-    if (colorScheme.brightness == Brightness.light) {
-      return BoxDecoration(
-        color: colorScheme.surface.withValues(alpha: 0.96),
-        border: Border(
-          top: top
-              ? BorderSide(
-                  color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-                )
-              : BorderSide.none,
-          bottom: bottom
-              ? BorderSide(
-                  color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-                )
-              : BorderSide.none,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 16,
-            offset: Offset(0, top ? -3 : 3),
-          ),
-        ],
-      );
-    }
-
-    return BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          colorScheme.surface.withValues(alpha: 0.56),
-          colorScheme.surface.withValues(alpha: 0.36),
-        ],
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.28),
-          blurRadius: 20,
-          offset: const Offset(0, 6),
-        ),
-        BoxShadow(
-          color: Colors.white.withValues(alpha: 0.05),
-          blurRadius: 10,
-          offset: const Offset(0, -1),
-        ),
-      ],
-    );
-  }
-
   @override
   void initState() {
     super.initState();
@@ -98,94 +47,98 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
   static const List<NavigationItem> _desktopItems = [
     NavigationItem(
       icon: Icons.dashboard_outlined,
-      selectedIcon: Icons.dashboard,
       label: AppStrings.navDashboard,
       route: '/console',
     ),
     NavigationItem(
       icon: Icons.cloud_outlined,
-      selectedIcon: Icons.cloud,
       label: AppStrings.navVps,
       route: '/console/vps',
     ),
     NavigationItem(
       icon: Icons.shopping_cart_outlined,
-      selectedIcon: Icons.shopping_cart,
       label: AppStrings.navCart,
       route: '/console/cart',
     ),
     NavigationItem(
       icon: Icons.receipt_long_outlined,
-      selectedIcon: Icons.receipt_long,
       label: AppStrings.navOrders,
       route: '/console/orders',
     ),
     NavigationItem(
       icon: Icons.account_balance_wallet_outlined,
-      selectedIcon: Icons.account_balance_wallet,
       label: AppStrings.navWallet,
       route: '/console/billing',
     ),
     NavigationItem(
       icon: Icons.support_agent_outlined,
-      selectedIcon: Icons.support_agent,
       label: AppStrings.navTickets,
       route: '/console/tickets',
     ),
     NavigationItem(
       icon: Icons.key_outlined,
-      selectedIcon: Icons.key,
       label: AppStrings.navApiManagement,
       route: '/console/api-keys',
     ),
     NavigationItem(
       icon: Icons.verified_user_outlined,
-      selectedIcon: Icons.verified_user,
       label: AppStrings.navRealname,
       route: '/console/realname',
     ),
     NavigationItem(
       icon: Icons.settings_outlined,
-      selectedIcon: Icons.settings,
       label: AppStrings.navProfile,
       route: '/console/profile',
     ),
   ];
 
-  static const List<NavigationItem> _mobilePrimaryItems = [
+  static const _mobilePrimaryItems = [
+    NavigationItem(icon: Icons.speed_outlined, label: '总览', route: '/console'),
     NavigationItem(
-      icon: Icons.dashboard_outlined,
-      selectedIcon: Icons.dashboard,
-      label: AppStrings.navDashboard,
-      route: '/console',
-    ),
-    NavigationItem(
-      icon: Icons.cloud_outlined,
-      selectedIcon: Icons.cloud,
-      label: AppStrings.navVps,
+      icon: Icons.dns_outlined,
+      label: '云服务器',
       route: '/console/vps',
     ),
     NavigationItem(
-      icon: Icons.shopping_cart_outlined,
-      selectedIcon: Icons.shopping_cart,
-      label: AppStrings.navCart,
-      route: '/console/cart',
+      icon: Icons.confirmation_number_outlined,
+      label: '工单',
+      route: '/console/tickets',
     ),
     NavigationItem(
-      icon: Icons.receipt_long_outlined,
-      selectedIcon: Icons.receipt_long,
-      label: AppStrings.navOrders,
-      route: '/console/orders',
+      icon: Icons.account_balance_wallet_outlined,
+      label: '费用',
+      route: '/console/billing',
     ),
     NavigationItem(
-      icon: Icons.menu,
-      selectedIcon: Icons.menu,
-      label: AppStrings.navMore,
+      icon: Icons.person_outline,
+      label: '我的',
       route: '/console/more',
+    ),
+  ];
+  static const _links = [
+    ..._desktopItems,
+    NavigationItem(
+      icon: Icons.add_box_outlined,
+      label: '新建实例',
+      route: '/console/buy',
+    ),
+    NavigationItem(
+      icon: Icons.notifications_none,
+      label: '消息中心',
+      route: '/console/notifications',
+    ),
+    NavigationItem(
+      icon: Icons.security,
+      label: '安全中心',
+      route: '/console/profile/security',
     ),
   ];
 
   void _onDestinationSelected(int index, List<NavigationItem> items) {
+    if (GoRouterState.of(context).uri.toString() == items[index].route) {
+      ref.read(navHistoryProvider.notifier).resetTo(items[index].route);
+      return;
+    }
     _pendingResetHistory = true;
     context.go(items[index].route);
   }
@@ -227,31 +180,249 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
     final siteName = ref.watch(siteProvider.select((state) => state.siteName));
     final isDesktop = MediaQuery.of(context).size.width > 1024;
     final location = GoRouterState.of(context).uri.path;
-    _syncNavHistory(location);
+    final uri = GoRouterState.of(context).uri;
+    // Do not reopen the create dialog when returning from a ticket.
+    _syncNavHistory(
+      uri.queryParameters['new'] == '1' ? location : uri.toString(),
+    );
 
-    if (isDesktop) {
-      final selectedIndex = _desktopIndexForLocation(location);
-      return _wrapBackHandler(
-        isDesktop: true,
-        child: _buildDesktopLayout(
-          user,
-          selectedIndex,
-          unreadCount,
-          location,
-          siteName,
-        ),
-      );
-    }
-
-    final selectedIndex = _mobileIndexForLocation(location);
+    final colors = Theme.of(context).colorScheme;
+    final selected = _mobilePrimaryItems.indexWhere(
+      (item) =>
+          location == item.route ||
+          (item.route != '/console' && location.startsWith('${item.route}/')),
+    );
+    final index = selected >= 0
+        ? selected
+        : location == '/console/buy'
+        ? 1
+        : location.startsWith('/console/orders') || location == '/console/cart'
+        ? 3
+        : 4;
     return _wrapBackHandler(
-      isDesktop: false,
-      child: _buildMobileLayout(
-        user,
-        selectedIndex,
-        unreadCount,
-        location,
-        siteName,
+      isDesktop: isDesktop,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light.copyWith(
+          statusBarColor: consoleChrome,
+        ),
+        child: Scaffold(
+          backgroundColor: consoleChrome,
+          body: SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                _topBar(user, siteName, unreadCount, location, isDesktop),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ColoredBox(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: widget.child,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          bottomNavigationBar:
+              location == '/console/buy' ||
+                  MediaQuery.viewInsetsOf(context).bottom > 0
+              ? null
+              : DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: colors.outlineVariant),
+                    ),
+                  ),
+                  child: Material(
+                    color: colors.surface,
+                    child: SafeArea(
+                      top: false,
+                      child: Container(
+                        height: 58,
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Row(
+                          children: [
+                            for (int i = 0; i < _mobilePrimaryItems.length; i++)
+                              Expanded(
+                                child: Semantics(
+                                  selected: i == index,
+                                  button: true,
+                                  child: InkWell(
+                                    onTap: () => _onDestinationSelected(
+                                      i,
+                                      _mobilePrimaryItems,
+                                    ),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        DeskIcon(
+                                          const [
+                                            'Dashboard',
+                                            'Server',
+                                            'Ticket',
+                                            'Wallet',
+                                            'User',
+                                          ][i],
+                                          size: 22,
+                                          color: index == i
+                                              ? colors.primary
+                                              : colors.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          _mobilePrimaryItems[i].label,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: index == i
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                            color: index == i
+                                                ? colors.primary
+                                                : colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _search() async {
+    final path = await showSearch<String?>(
+      context: context,
+      delegate: _ServiceSearch(_links),
+    );
+    if (mounted && path != null) context.go(path);
+  }
+
+  Widget _topBar(
+    dynamic user,
+    String name,
+    int unread,
+    String route,
+    bool desktop,
+  ) {
+    final url = resolveUserAvatarUrl(
+      baseUrl: ApiClient.instance.dio.options.baseUrl,
+      avatarUrl: ref.watch(siteProvider).logoUrl,
+    );
+    final fallback = SvgPicture.asset(
+      'assets/app_icon.svg',
+      width: 26,
+      height: 26,
+    );
+    final narrow = MediaQuery.sizeOf(context).width < 360;
+    Widget action(String icon, String label, VoidCallback tap) => IconButton(
+      tooltip: label,
+      onPressed: tap,
+      icon: DeskIcon(icon, size: 21, color: Colors.white),
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: narrow ? 36 : 40, height: 44),
+    );
+    return SizedBox(
+      height: 54,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: desktop ? 20 : 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: () => context.go('/console'),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 26,
+                      child: url.isEmpty
+                          ? fallback
+                          : Uri.tryParse(
+                                  url,
+                                )?.path.toLowerCase().endsWith('.svg') ==
+                                true
+                          ? SvgPicture.network(
+                              url,
+                              errorBuilder: (_, e, s) => fallback,
+                            )
+                          : Image.network(
+                              url,
+                              errorBuilder: (_, e, s) => fallback,
+                            ),
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        name.isEmpty ? AppStrings.appTitle : name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Container(
+              color: const Color(0xff313134),
+              height: 36,
+              child: action('Search', '搜索服务', _search),
+            ),
+            Stack(
+              children: [
+                action('Cart', '购物车', () => context.go('/console/cart')),
+                if (ref.watch(cartProvider.select((s) => s.items.isNotEmpty)))
+                  const Positioned(
+                    top: 6,
+                    right: 7,
+                    child: IgnorePointer(
+                      child: CircleAvatar(
+                        radius: 4,
+                        backgroundColor: Color(0xffff5555),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            Stack(
+              children: [
+                action(
+                  'Notification',
+                  '消息中心',
+                  () => context.go('/console/notifications'),
+                ),
+                if (unread > 0)
+                  const Positioned(
+                    top: 6,
+                    right: 7,
+                    child: IgnorePointer(
+                      child: CircleAvatar(
+                        radius: 4,
+                        backgroundColor: Color(0xffff5555),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            _buildUserMenu(user, route),
+          ],
+        ),
       ),
     );
   }
@@ -315,304 +486,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
     });
   }
 
-  int _desktopIndexForLocation(String location) {
-    if (location.startsWith('/console/vps')) return 1;
-    if (location.startsWith('/console/cart')) return 2;
-    if (location.startsWith('/console/orders')) return 3;
-    if (location.startsWith('/console/billing')) return 4;
-    if (location.startsWith('/console/tickets')) return 5;
-    if (location.startsWith('/console/api-keys')) return 6;
-    if (location.startsWith('/console/realname')) return 7;
-    if (location.startsWith('/console/profile')) return 8;
-    return 0;
-  }
-
-  int _mobileIndexForLocation(String location) {
-    if (location.startsWith('/console/vps') ||
-        location.startsWith('/console/buy')) {
-      return 1;
-    }
-    if (location.startsWith('/console/cart')) return 2;
-    if (location.startsWith('/console/orders')) return 3;
-    if (location.startsWith('/console/billing') ||
-        location.startsWith('/console/tickets') ||
-        location.startsWith('/console/api-keys') ||
-        location.startsWith('/console/realname') ||
-        location.startsWith('/console/profile') ||
-        location.startsWith('/console/more')) {
-      return 4;
-    }
-    return 0;
-  }
-
-  Widget _buildDesktopLayout(
-    dynamic user,
-    int selectedIndex,
-    int unreadCount,
-    String route,
-    String siteName,
-  ) {
-    return Scaffold(
-      body: SafeArea(
-        child: Row(
-          children: [
-            NavigationRail(
-              selectedIndex: selectedIndex,
-              onDestinationSelected: (index) =>
-                  _onDestinationSelected(index, _desktopItems),
-              labelType: NavigationRailLabelType.all,
-              leading: Column(
-                children: [
-                  const SizedBox(height: 16),
-                  _buildLogo(),
-                  const SizedBox(height: 32),
-                ],
-              ),
-              trailing: Column(
-                children: [
-                  const Divider(),
-                  _buildUserMenu(user),
-                  const SizedBox(height: 16),
-                ],
-              ),
-              destinations: _desktopItems
-                  .map(
-                    (item) => NavigationRailDestination(
-                      icon: Icon(item.icon),
-                      selectedIcon: Icon(item.selectedIcon),
-                      label: Text(item.label),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const VerticalDivider(thickness: 1, width: 1),
-            Expanded(
-              child: Column(
-                children: [
-                  _buildTopBar(user, siteName, unreadCount, route),
-                  Expanded(child: widget.child),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMobileLayout(
-    dynamic user,
-    int selectedIndex,
-    int unreadCount,
-    String route,
-    String siteName,
-  ) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final blurSigma = colorScheme.brightness == Brightness.light ? 10.0 : 30.0;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            _buildMobileTopBar(user, unreadCount, route, siteName),
-            Expanded(child: widget.child),
-          ],
-        ),
-      ),
-      bottomNavigationBar: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-          child: Container(
-            decoration: _glassDecoration(colorScheme, top: true),
-            child: BottomNavigationBar(
-              currentIndex: selectedIndex,
-              onTap: (index) =>
-                  _onDestinationSelected(index, _mobilePrimaryItems),
-              type: BottomNavigationBarType.fixed,
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              selectedItemColor: colorScheme.primary,
-              unselectedItemColor: colorScheme.onSurfaceVariant,
-              items: _mobilePrimaryItems
-                  .map(
-                    (item) => BottomNavigationBarItem(
-                      icon: Icon(item.icon),
-                      activeIcon: Icon(item.selectedIcon),
-                      label: item.label,
-                    ),
-                  )
-                  .toList(),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLogo() {
-    final siteName = ref.read(siteProvider).siteName;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: AppColors.primary,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.cloud_outlined,
-              size: 28,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            siteName.isNotEmpty ? siteName : AppStrings.appTitle,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTopBar(
-    dynamic user,
-    String title,
-    int unreadCount,
-    String route,
-  ) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final onSurface = colorScheme.onSurface;
-    final blurSigma = colorScheme.brightness == Brightness.light ? 10.0 : 28.0;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          decoration: _glassDecoration(colorScheme, bottom: true),
-          child: Row(
-            children: [
-              Text(
-                title.isNotEmpty ? title : AppStrings.appTitle,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: onSurface,
-                ),
-              ),
-              const Spacer(),
-              _buildHeaderActions(unreadCount, route),
-              if (user != null) _buildUserMenu(user),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMobileTopBar(
-    dynamic user,
-    int unreadCount,
-    String route,
-    String siteName,
-  ) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final onSurface = colorScheme.onSurface;
-    final blurSigma = colorScheme.brightness == Brightness.light ? 10.0 : 28.0;
-    final isNarrow = MediaQuery.of(context).size.width < 390;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: isNarrow ? 12 : 16,
-            vertical: isNarrow ? 8 : 12,
-          ),
-          decoration: _glassDecoration(colorScheme, bottom: true),
-          child: Row(
-            children: [
-              Text(
-                siteName.isNotEmpty ? siteName : AppStrings.appTitle,
-                style: TextStyle(
-                  fontSize: isNarrow ? 16 : 18,
-                  fontWeight: FontWeight.bold,
-                  color: onSurface,
-                ),
-              ),
-              const Spacer(),
-              _buildHeaderActions(unreadCount, route),
-              if (user != null) _buildUserMenu(user),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderActions(int unreadCount, String route) {
-    final themeMode = ref.watch(themeModeProvider);
-    final isDark = themeMode == ThemeMode.dark;
-    return Row(
-      children: [
-        IconButton(
-          onPressed: () =>
-              ref.read(themeModeProvider.notifier).toggleLightDark(),
-          icon: Icon(
-            isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-          ),
-          tooltip: isDark ? '切换亮色模式' : '切换暗色模式',
-        ),
-        const SizedBox(width: 4),
-        IconButton(
-          onPressed: () =>
-              ref.read(pageRefreshProvider.notifier).state = RefreshEvent(
-                route: route,
-                nonce: DateTime.now().millisecondsSinceEpoch,
-              ),
-          icon: const Icon(Icons.refresh),
-          tooltip: AppStrings.refresh,
-        ),
-        const SizedBox(width: 4),
-        IconButton(
-          onPressed: () {
-            ref.read(notificationProvider.notifier).fetchUnreadCount();
-            context.go('/console/notifications');
-          },
-          icon: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              const Icon(Icons.notifications_none),
-              if (unreadCount > 0)
-                Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.danger,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      unreadCount > 99 ? '99+' : '$unreadCount',
-                      style: const TextStyle(fontSize: 10, color: Colors.white),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          tooltip: AppStrings.notifications,
-        ),
-        const SizedBox(width: 8),
-      ],
-    );
-  }
-
-  Widget _buildUserMenu(dynamic user) {
+  Widget _buildUserMenu(dynamic user, String route) {
     final avatarUrl = resolveUserAvatarUrl(
       baseUrl: ApiClient.instance.dio.options.baseUrl,
       qq: user?.qq?.toString(),
@@ -620,20 +494,38 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
       avatar: user?.avatar?.toString(),
     );
     return PopupMenuButton<String>(
+      tooltip: "账户菜单",
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 168, maxWidth: 260),
       icon: avatarUrl.isNotEmpty
-          ? CircleAvatar(backgroundImage: NetworkImage(avatarUrl))
+          ? CircleAvatar(radius: 16, backgroundImage: NetworkImage(avatarUrl))
           : CircleAvatar(
-              backgroundColor: AppColors.primaryLight,
+              radius: 16,
+              backgroundColor: const Color(0xffe8f1ff),
               child: Text(
-                (user?.username ?? 'U')[0].toUpperCase(),
+                (user?.username?.isNotEmpty == true
+                        ? user.username as String
+                        : 'U')
+                    .characters
+                    .first
+                    .toUpperCase(),
                 style: const TextStyle(
                   fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.primary,
                 ),
               ),
             ),
       onSelected: (value) {
+        if (value == 'theme') {
+          ref.read(themeModeProvider.notifier).toggleLightDark();
+        }
+        if (value == 'refresh') {
+          ref.read(pageRefreshProvider.notifier).state = RefreshEvent(
+            route: route,
+            nonce: DateTime.now().millisecondsSinceEpoch,
+          );
+        }
         if (value == 'profile') {
           context.go('/console/profile');
         }
@@ -656,6 +548,8 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
             ],
           ),
         ),
+        const PopupMenuItem(value: 'refresh', child: Text('刷新当前页')),
+        const PopupMenuItem(value: 'theme', child: Text('切换深浅模式')),
         const PopupMenuDivider(),
         const PopupMenuItem(
           value: 'logout',
@@ -675,14 +569,49 @@ class _MainLayoutState extends ConsumerState<MainLayout> {
 /// 导航项
 class NavigationItem {
   final IconData icon;
-  final IconData selectedIcon;
   final String label;
   final String route;
 
   const NavigationItem({
     required this.icon,
-    required this.selectedIcon,
     required this.label,
     required this.route,
   });
+}
+
+class _ServiceSearch extends SearchDelegate<String?> {
+  _ServiceSearch(this.items) : super(searchFieldLabel: '搜索控制台服务');
+  final List<NavigationItem> items;
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+    IconButton(
+      tooltip: '清空',
+      icon: const Icon(Icons.clear),
+      onPressed: () => query = '',
+    ),
+  ];
+  @override
+  Widget buildLeading(BuildContext context) =>
+      BackButton(onPressed: () => close(context, null));
+  @override
+  Widget buildResults(BuildContext context) => buildSuggestions(context);
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    final matches = items.where(
+      (i) => '${i.label} ${i.route.split('/').last}'.toLowerCase().contains(
+        query.trim().toLowerCase(),
+      ),
+    );
+    if (matches.isEmpty) return const Center(child: Text('没有匹配的服务'));
+    return ListView(
+      children: [
+        for (final i in matches)
+          ListTile(
+            leading: Icon(i.icon),
+            title: Text(i.label),
+            onTap: () => close(context, i.route),
+          ),
+      ],
+    );
+  }
 }
