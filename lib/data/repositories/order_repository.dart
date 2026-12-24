@@ -29,9 +29,13 @@ class OrderRepository {
 
   Future<Map<String, dynamic>> createOrderFromCart({
     String? idempotencyKey,
+    String? couponCode,
   }) async {
     final response = await _dio.post(
       ApiEndpoints.orders,
+      data: couponCode == null || couponCode.isEmpty
+          ? null
+          : {'coupon_code': couponCode},
       options: Options(
         headers: {
           if (idempotencyKey != null) 'Idempotency-Key': idempotencyKey,

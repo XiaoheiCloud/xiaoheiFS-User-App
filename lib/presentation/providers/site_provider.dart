@@ -1,6 +1,8 @@
-﻿import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../data/repositories/site_repository.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/constants/app_strings.dart';
 import '../../core/utils/map_utils.dart';
+import '../../data/repositories/site_repository.dart';
 
 class SiteState {
   final bool loading;
@@ -12,7 +14,7 @@ class SiteState {
   const SiteState({
     this.loading = false,
     this.settings = const {},
-    this.siteName = '小黑云控制台',
+    this.siteName = AppStrings.appTitle,
     this.logoUrl = '',
     this.faviconUrl = '',
   });
@@ -64,7 +66,7 @@ class SiteNotifier extends StateNotifier<SiteState> {
       state = state.copyWith(
         loading: false,
         settings: settings,
-        siteName: settings['site_name']?.toString() ?? '小黑云控制台',
+        siteName: settings['site_name']?.toString() ?? AppStrings.appTitle,
         logoUrl: settings['logo_url']?.toString() ?? '',
         faviconUrl: settings['favicon_url']?.toString() ?? '',
       );

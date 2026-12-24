@@ -1,5 +1,6 @@
-﻿import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/utils/console_filters.dart';
 import '../../core/utils/map_utils.dart';
 import '../../data/repositories/dashboard_repository.dart';
 
@@ -47,6 +48,7 @@ class DashboardState {
   final bool loading;
   final DashboardMetrics metrics;
   final DashboardCharts charts;
+  final List<Map<String, dynamic>> instances;
   final Map<String, dynamic>? wallet;
   final Map<String, dynamic>? realname;
   final String? error;
@@ -54,6 +56,7 @@ class DashboardState {
   const DashboardState({
     this.loading = false,
     this.metrics = const DashboardMetrics(),
+    this.instances = const [],
     this.charts = const DashboardCharts(),
     this.wallet,
     this.realname,
@@ -64,6 +67,7 @@ class DashboardState {
     bool? loading,
     DashboardMetrics? metrics,
     DashboardCharts? charts,
+    List<Map<String, dynamic>>? instances,
     Map<String, dynamic>? wallet,
     Map<String, dynamic>? realname,
     String? error,
@@ -71,6 +75,7 @@ class DashboardState {
     return DashboardState(
       loading: loading ?? this.loading,
       metrics: metrics ?? this.metrics,
+      instances: instances ?? this.instances,
       charts: charts ?? this.charts,
       wallet: wallet ?? this.wallet,
       realname: realname ?? this.realname,
@@ -83,9 +88,10 @@ final dashboardRepositoryProvider = Provider<DashboardRepository>((ref) {
   return DashboardRepository();
 });
 
-final dashboardProvider = StateNotifierProvider<DashboardNotifier, DashboardState>((ref) {
-  return DashboardNotifier(ref.read(dashboardRepositoryProvider));
-});
+final dashboardProvider =
+    StateNotifierProvider.autoDispose<DashboardNotifier, DashboardState>((ref) {
+      return DashboardNotifier(ref.read(dashboardRepositoryProvider));
+    });
 
 class DashboardNotifier extends StateNotifier<DashboardState> {
   DashboardNotifier(this._repository) : super(const DashboardState()) {
@@ -111,8 +117,10 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
         _repository.listVps(),
         _repository.getWallet(),
         _repository.getRealnameStatus(),
+        _repository.listOrders(status: 'pending_payment', limit: 1, offset: 0),
       ]);
 
+      if (!mounted) return;
       final dash = ensureMap(results[0]);
       final ordersPayload = ensureMap(results[1]);
       final vpsPayload = ensureMap(results[2]);
@@ -122,26 +130,28 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
       final orders = (ordersPayload['items'] is List)
           ? (ordersPayload['items'] as List).map((e) => ensureMap(e)).toList()
           : <Map<String, dynamic>>[];
-      final vpsList = (vpsPayload['items'] is List)
-          ? (vpsPayload['items'] as List).map((e) => ensureMap(e)).toList()
-          : (vpsPayload is List)
-              ? (vpsPayload as List).map((e) => ensureMap(e)).toList()
-              : <Map<String, dynamic>>[];
-
+      final vpsList = (vpsPayload['items'] as List? ?? [])
+          .map(ensureMap)
+          .toList();
+      final pending = ensureMap(results[5]);
       final spend30 = _calcSpend30(orders);
       final realnameStatus = _resolveRealnameStatus(realnamePayload);
 
       final metrics = DashboardMetrics(
-        vpsTotal: (dash['vps'] ?? vpsList.length ?? 0) as int,
-        expiring: (dash['expiring'] ?? _countExpiring(vpsList, 7)) as int,
-        ordersTotal: (dash['orders'] ?? orders.length ?? 0) as int,
-        pendingOrders: (dash['pending_review'] ?? _countStatus(orders, 'pending_review')) as int,
+        vpsTotal: (dash['vps'] ?? vpsList.length) as int,
+        expiring: vpsList.where(expiresSoon).length,
+        ordersTotal: (dash['orders'] ?? orders.length) as int,
+        pendingOrders:
+            (dash['pending_review'] ?? _countStatus(orders, 'pending_review'))
+                as int,
         spend30d: (dash['spend_30d'] ?? spend30).toDouble(),
         balance: _normalizeWalletBalance(walletPayload),
         currency: _normalizeWalletCurrency(walletPayload),
         realnameStatus: realnameStatus,
         cartItems: (dash['cart_items'] ?? 0) as int,
-        pendingPayment: (dash['pending_payment'] ?? 0) as int,
+        pendingPayment:
+            int.tryParse('${pending['total']}') ??
+            _countStatus(orders, 'pending_payment'),
       );
 
       final charts = DashboardCharts(
@@ -154,12 +164,14 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
       state = state.copyWith(
         loading: false,
         metrics: metrics,
+        instances: vpsList,
         charts: charts,
         wallet: walletPayload,
         realname: realnamePayload,
       );
       _lastFetchedAt = DateTime.now();
     } catch (e) {
+      if (!mounted) return;
       state = state.copyWith(loading: false, error: e.toString());
     }
   }
@@ -174,7 +186,11 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
     for (final order in orders) {
       final created = _parseDate(order['created_at'] ?? order['CreatedAt']);
       if (created != null && created.isAfter(thirtyDaysAgo)) {
-        final amount = double.tryParse('${order['total_amount'] ?? order['TotalAmount'] ?? 0}') ?? 0;
+        final amount =
+            double.tryParse(
+              '${order['total_amount'] ?? order['TotalAmount'] ?? 0}',
+            ) ??
+            0;
         sum += amount;
       }
     }
@@ -183,16 +199,6 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
 
   int _countStatus(List<Map<String, dynamic>> orders, String status) {
     return orders.where((o) => (o['status'] ?? o['Status']) == status).length;
-  }
-
-  int _countExpiring(List<Map<String, dynamic>> vpsList, int withinDays) {
-    final now = DateTime.now();
-    return vpsList.where((v) {
-      final expire = _parseDate(v['expire_at'] ?? v['ExpireAt']);
-      if (expire == null) return false;
-      final diff = expire.difference(now).inDays;
-      return diff >= 0 && diff <= withinDays;
-    }).length;
   }
 
   List<String> _spendTrendLabels(List<Map<String, dynamic>> orders) {
@@ -213,17 +219,25 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
     for (final order in orders) {
       final created = _parseDate(order['created_at'] ?? order['CreatedAt']);
       if (created == null || created.isBefore(thirtyDaysAgo)) continue;
-      final key = '${created.year.toString().padLeft(4, '0')}-${created.month.toString().padLeft(2, '0')}-${created.day.toString().padLeft(2, '0')}';
-      final amount = double.tryParse('${order['total_amount'] ?? order['TotalAmount'] ?? 0}') ?? 0;
+      final key =
+          '${created.year.toString().padLeft(4, '0')}-${created.month.toString().padLeft(2, '0')}-${created.day.toString().padLeft(2, '0')}';
+      final amount =
+          double.tryParse(
+            '${order['total_amount'] ?? order['TotalAmount'] ?? 0}',
+          ) ??
+          0;
       map[key] = (map[key] ?? 0) + amount;
     }
     return map;
   }
 
-  List<Map<String, dynamic>> _orderStatusList(List<Map<String, dynamic>> orders) {
+  List<Map<String, dynamic>> _orderStatusList(
+    List<Map<String, dynamic>> orders,
+  ) {
     final map = <String, int>{};
     for (final order in orders) {
-      final status = (order['status'] ?? order['Status'] ?? 'unknown').toString();
+      final status = (order['status'] ?? order['Status'] ?? 'unknown')
+          .toString();
       map[status] = (map[status] ?? 0) + 1;
     }
     return map.entries.map((e) => {'name': e.key, 'value': e.value}).toList();
@@ -254,19 +268,25 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
   }
 
   double _normalizeWalletBalance(Map<String, dynamic> walletPayload) {
-    final wallet = walletPayload['wallet'] is Map ? ensureMap(walletPayload['wallet']) : walletPayload;
+    final wallet = walletPayload['wallet'] is Map
+        ? ensureMap(walletPayload['wallet'])
+        : walletPayload;
     final raw = wallet['balance'] ?? 0;
     return double.tryParse('$raw') ?? 0;
   }
 
   String _normalizeWalletCurrency(Map<String, dynamic> walletPayload) {
-    final wallet = walletPayload['wallet'] is Map ? ensureMap(walletPayload['wallet']) : walletPayload;
+    final wallet = walletPayload['wallet'] is Map
+        ? ensureMap(walletPayload['wallet'])
+        : walletPayload;
     return wallet['currency']?.toString() ?? 'CNY';
   }
 
   String _resolveRealnameStatus(Map<String, dynamic> payload) {
     if (payload['verified'] == true) return 'verified';
-    final verification = payload['verification'] is Map ? ensureMap(payload['verification']) : null;
+    final verification = payload['verification'] is Map
+        ? ensureMap(payload['verification'])
+        : null;
     final status = verification?['status']?.toString();
     if (status != null && status.isNotEmpty) return status;
     final enabled = payload['enabled'];

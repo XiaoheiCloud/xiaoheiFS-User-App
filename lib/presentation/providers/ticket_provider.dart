@@ -1,6 +1,8 @@
-﻿import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../data/repositories/ticket_repository.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/utils/console_filters.dart';
 import '../../core/utils/map_utils.dart';
+import '../../data/repositories/ticket_repository.dart';
 
 class TicketListState {
   final bool loading;
@@ -66,60 +68,90 @@ final ticketRepositoryProvider = Provider<TicketRepository>((ref) {
   return TicketRepository();
 });
 
-final ticketListProvider = StateNotifierProvider<TicketListNotifier, TicketListState>((ref) {
-  return TicketListNotifier(ref.read(ticketRepositoryProvider));
-});
+final ticketListProvider =
+    StateNotifierProvider.autoDispose<TicketListNotifier, TicketListState>((
+      ref,
+    ) {
+      return TicketListNotifier(ref.read(ticketRepositoryProvider));
+    });
 
-final ticketDetailProvider = StateNotifierProvider<TicketDetailNotifier, TicketDetailState>((ref) {
-  return TicketDetailNotifier(ref.read(ticketRepositoryProvider));
-});
+final ticketDetailProvider =
+    StateNotifierProvider<TicketDetailNotifier, TicketDetailState>((ref) {
+      return TicketDetailNotifier(ref.read(ticketRepositoryProvider));
+    });
 
 class TicketListNotifier extends StateNotifier<TicketListState> {
   TicketListNotifier(this._repo) : super(const TicketListState());
   final TicketRepository _repo;
-  final Map<String, _TicketCacheEntry> _cache = {};
-  final Duration _cacheTtl = const Duration(seconds: 30);
-
-  Future<void> fetchTickets({
-    String? status,
-    int limit = 10,
-    int offset = 0,
-    bool force = false,
-  }) async {
-    final cacheKey = _cacheKey(status, limit, offset);
-    if (!force) {
-      final cached = _cache[cacheKey];
-      if (cached != null && DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
-        state = state.copyWith(
-          loading: false,
-          items: cached.items,
-          total: cached.total,
-          error: null,
-        );
-        return;
-      }
-    }
-    state = state.copyWith(loading: true, error: null);
+  int _request = 0;
+  // Counts, date ranges and keyword filters all need the complete result.
+  Future<void> refresh() async {
+    _requested.clear();
+    final request = ++_request;
+    state = state.copyWith(loading: true);
+    final rows = <Map<String, dynamic>>[];
     try {
-      final payload = await _repo.listTickets(status: status, limit: limit, offset: offset);
-      final items = payload['items'];
-      final list = items is List ? items.map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      final total = payload['total'] ?? list.length;
-      final normalizedTotal = total is int ? total : int.tryParse('$total') ?? list.length;
-      _cache[cacheKey] = _TicketCacheEntry(items: list, total: normalizedTotal);
-      state = state.copyWith(
-        loading: false,
-        items: list,
-        total: normalizedTotal,
-      );
+      while (mounted && request == _request) {
+        final result = await _repo.listTickets(limit: 100, offset: rows.length);
+        final items = result['items'] as List? ?? [];
+        if (items.isEmpty) break;
+        rows.addAll(items.map(ensureMap));
+        if (rows.length >=
+            (int.tryParse('${result['total']}') ?? rows.length)) {
+          break;
+        }
+      }
+      if (mounted && request == _request) {
+        state = TicketListState(items: rows, total: rows.length);
+      }
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (mounted && request == _request) {
+        state = TicketListState(error: e.toString());
+      }
     }
   }
 
-  Future<void> refresh() async => fetchTickets(force: true);
+  // List responses only include a count. Resolve names in small batches
+  // for visible tickets, or for the whole result during a keyword search.
+  final _requested = <int>{};
+  Future<void> loadResources(List<Map<String, dynamic>> tickets) async {
+    final request = _request;
+    final ids = <int>[];
+    for (final t in tickets) {
+      final id = int.tryParse('${t['id'] ?? t['ID']}');
+      if (id != null &&
+          t['resources'] == null &&
+          (int.tryParse('${t['resource_count']}') ?? 0) > 0 &&
+          _requested.add(id)) {
+        ids.add(id);
+      }
+    }
+    for (int i = 0; i < ids.length; i += 4) {
+      if (!mounted || request != _request) return;
+      final details = <int, List>{};
+      await Future.wait(
+        ids.skip(i).take(4).map((id) async {
+          try {
+            final result = await _repo.getDetail(id);
+            details[id] = result['resources'] as List? ?? [];
+          } catch (_) {
+            // Keep the count when details are unavailable. Refresh retries.
+          }
+        }),
+      );
+      if (!mounted || request != _request) return;
+      state = state.copyWith(
+        items: state.items.map((t) {
+          final resources = details[int.tryParse('${t['id'] ?? t['ID']}')];
+          return resources == null
+              ? t
+              : <String, dynamic>{...t, 'resources': resources};
+        }).toList(),
+      );
+    }
+  }
 
-  Future<void> createTicket({
+  Future<int?> createTicket({
     required String subject,
     required String content,
     List<int>? resourceIds,
@@ -132,26 +164,13 @@ class TicketListNotifier extends StateNotifier<TicketListState> {
     };
     if (resources == null && resourceIds != null && resourceIds.isNotEmpty) {
       payload['resources'] = resourceIds
-          .map((id) => {
-                'resource_type': 'vps',
-                'resource_id': id,
-              })
+          .map((id) => {'resource_type': 'vps', 'resource_id': id})
           .toList();
     }
-    await _repo.createTicket(payload);
-    await fetchTickets(force: true);
+    final result = await _repo.createTicket(payload);
+    final ticket = result['ticket'] ?? result;
+    return int.tryParse('${ticket['id'] ?? ticket['ID']}');
   }
-
-  String _cacheKey(String? status, int limit, int offset) =>
-      '${status ?? 'all'}|$limit|$offset';
-}
-
-class _TicketCacheEntry {
-  final List<Map<String, dynamic>> items;
-  final int total;
-  final DateTime fetchedAt;
-
-  _TicketCacheEntry({required this.items, required this.total}) : fetchedAt = DateTime.now();
 }
 
 class TicketDetailNotifier extends StateNotifier<TicketDetailState> {
@@ -192,3 +211,26 @@ class TicketDetailNotifier extends StateNotifier<TicketDetailState> {
     await fetchDetail(id, showLoading: false);
   }
 }
+
+// Fetch the same recent page as the web console, independent of the list's
+// current filter. Use the server totals for accounts with older tickets.
+final ticketSummaryProvider = FutureProvider.autoDispose((ref) async {
+  final repo = ref.watch(ticketRepositoryProvider);
+  final page = await repo.listTickets(limit: 100, offset: 0);
+  final items = (page['items'] as List? ?? []).map(ensureMap).toList();
+  final total = int.tryParse('${page['total']}') ?? items.length;
+  var active = items.where(isActiveTicket).length;
+  if (total > items.length) {
+    final closed = await repo.listTickets(
+      status: 'closed',
+      limit: 1,
+      offset: 0,
+    );
+    active = (total - int.parse('${closed['total']}')).clamp(0, total);
+  }
+  DateTime updated(Map<String, dynamic> t) =>
+      DateTime.tryParse('${t['updated_at'] ?? t['created_at']}') ??
+      DateTime(1970);
+  items.sort((a, b) => updated(b).compareTo(updated(a)));
+  return (active: active, recent: items.take(3).toList());
+});

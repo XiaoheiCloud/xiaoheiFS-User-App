@@ -8,6 +8,7 @@ class CartRepository {
 
   Future<Map<String, dynamic>> listCart() async {
     final response = await _dio.get(ApiEndpoints.cart);
+    if (response.data is List) return {'items': response.data};
     return ensureMap(response.data);
   }
 

@@ -1,3 +1,4 @@
+import '../../widgets/common/desk.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,7 +8,7 @@ import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../providers/api_key_provider.dart';
 import '../../providers/refresh_provider.dart';
-import '../../widgets/common/empty_state.dart';
+import '../../widgets/common/console_header.dart';
 
 class ApiKeysPage extends ConsumerStatefulWidget {
   const ApiKeysPage({super.key});
@@ -67,46 +68,19 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openCreateDialog,
-        icon: const Icon(Icons.add),
-        label: const Text('创建密钥'),
-      ),
       body: RefreshIndicator(
         onRefresh: () => _fetch(force: true),
-        child: ListView(
+        child: DeskList(
+          header: const ConsoleHeader('API 密钥管理'),
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(12),
           children: [
-            _buildHeader(),
-            const SizedBox(height: 16),
-            _buildInfoBanner(cs),
-            const SizedBox(height: 16),
             _buildListCard(state),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _buildCodeCard(cs),
-            const SizedBox(height: 96),
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildHeader() {
-    final cs = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'API 密钥管理',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '管理用于开放接口鉴权的 AKID/Key 凭证',
-          style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-        ),
-      ],
     );
   }
 
@@ -115,7 +89,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppColors.primary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(2),
         border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
       ),
       child: Row(
@@ -126,7 +100,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
             height: 36,
             decoration: BoxDecoration(
               color: AppColors.primary,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(2),
             ),
             child: const Icon(
               Icons.info_outline,
@@ -168,7 +142,6 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
   }
 
   Widget _buildListCard(ApiKeyState state) {
-    final cs = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -177,32 +150,39 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
           children: [
             Row(
               children: [
-                const Icon(Icons.key_outlined, size: 20),
-                const SizedBox(width: 8),
-                const Text(
-                  '密钥列表',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                ),
-                const Spacer(),
-                if (state.items.isNotEmpty)
-                  Text(
-                    '${state.items.length} 个密钥',
-                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                const Expanded(
+                  child: Text(
+                    '我的 API 密钥',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
+                ),
+                FilledButton.icon(
+                  onPressed: _openCreateDialog,
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('创建密钥'),
+                ),
               ],
             ),
             const SizedBox(height: 12),
-            if (state.loading && state.items.isEmpty)
+            if (state.error != null)
+              TextButton(
+                onPressed: () => _fetch(force: true),
+                child: const Text('密钥加载失败，重试'),
+              )
+            else if (state.loading && state.items.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Center(child: CircularProgressIndicator()),
               )
             else if (state.items.isEmpty)
-              EmptyState(
-                message: '暂无 API 密钥',
-                icon: Icons.vpn_key_outlined,
-                actionLabel: '创建第一个密钥',
-                onAction: _openCreateDialog,
+              const SizedBox(
+                height: 144,
+                child: Center(
+                  child: Text(
+                    '暂无 API 密钥',
+                    style: TextStyle(color: AppColors.gray500),
+                  ),
+                ),
               )
             else
               ...state.items.map((item) => _buildApiKeyItem(item)),
@@ -226,7 +206,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(2),
         border: Border.all(
           color: cs.outlineVariant.withValues(alpha: isLight ? 0.5 : 0.35),
         ),
@@ -258,7 +238,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
                       : cs.surfaceContainerHighest.withValues(
                           alpha: isLight ? 0.85 : 0.6,
                         ),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(2),
                 ),
                 child: Text(
                   isActive ? '已启用' : '已停用',
@@ -333,48 +313,22 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
         child: Column(
           children: [
             InkWell(
-              borderRadius: BorderRadius.circular(8),
               onTap: () => setState(() => _codeExpanded = !_codeExpanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    const Icon(Icons.code_outlined),
-                    const SizedBox(width: 8),
-                    const Text(
-                      '签名算法示例',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        'Node.js',
-                        style: TextStyle(fontSize: 12, color: cs.primary),
-                      ),
-                    ),
+              child: Row(
+                children: [
+                  Icon(
+                    _codeExpanded ? Icons.arrow_drop_down : Icons.arrow_right,
+                  ),
+                  const Expanded(child: Text('签名鉴权规范与 Node.js 示例')),
+                  if (_codeExpanded)
                     IconButton(
                       onPressed: () => _copyText(_signSnippet, '示例代码已复制'),
                       icon: const Icon(Icons.copy_outlined, size: 18),
                     ),
-                    Icon(
-                      _codeExpanded ? Icons.expand_less : Icons.expand_more,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ],
-                ),
+                ],
               ),
             ),
+            if (_codeExpanded) _buildInfoBanner(cs),
             AnimatedCrossFade(
               duration: const Duration(milliseconds: 180),
               crossFadeState: _codeExpanded
@@ -387,7 +341,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(2),
                 ),
                 child: SelectableText.rich(
                   _buildHighlightedSnippetText(cs),
@@ -556,7 +510,7 @@ const sig = crypto.createHmac("sha256", process.env.OPEN_KEY)
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: AppColors.warning.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(2),
                 border: Border.all(
                   color: AppColors.warning.withValues(alpha: 0.25),
                 ),
@@ -755,7 +709,7 @@ class _SecretField extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(2),
         border: Border.all(
           color: emphasize
               ? AppColors.warning.withValues(alpha: 0.4)

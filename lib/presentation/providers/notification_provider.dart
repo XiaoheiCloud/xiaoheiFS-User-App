@@ -1,4 +1,5 @@
-﻿import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../core/utils/map_utils.dart';
 import '../../data/repositories/notification_repository.dart';
 
@@ -38,9 +39,10 @@ final notificationRepositoryProvider = Provider<NotificationRepository>((ref) {
   return NotificationRepository();
 });
 
-final notificationProvider = StateNotifierProvider<NotificationNotifier, NotificationState>((ref) {
-  return NotificationNotifier(ref.read(notificationRepositoryProvider));
-});
+final notificationProvider =
+    StateNotifierProvider<NotificationNotifier, NotificationState>((ref) {
+      return NotificationNotifier(ref.read(notificationRepositoryProvider));
+    });
 
 class NotificationNotifier extends StateNotifier<NotificationState> {
   NotificationNotifier(this._repo) : super(const NotificationState());
@@ -59,16 +61,19 @@ class NotificationNotifier extends StateNotifier<NotificationState> {
     }
   }
 
+  int _request = 0;
   Future<void> fetchNotifications({
     String? status,
     int limit = 20,
     int offset = 0,
     bool force = false,
   }) async {
+    final request = ++_request;
     final cacheKey = _cacheKey(status, limit, offset);
     if (!force) {
       final cached = _cache[cacheKey];
-      if (cached != null && DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
+      if (cached != null &&
+          DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
         state = state.copyWith(
           loading: false,
           items: cached.items,
@@ -81,20 +86,39 @@ class NotificationNotifier extends StateNotifier<NotificationState> {
 
     state = state.copyWith(loading: true, error: null);
     try {
-      final payload = await _repo.listNotifications(status: status, limit: limit, offset: offset);
+      final payload = await _repo.listNotifications(
+        status: status,
+        limit: limit,
+        offset: offset,
+      );
+      if (request != _request) return;
       final items = payload['items'];
-      final list = items is List ? items.map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
+      final list = items is List
+          ? items.map((e) => ensureMap(e)).toList()
+          : <Map<String, dynamic>>[];
       final total = payload['total'] ?? list.length;
-      final normalizedTotal = total is int ? total : int.tryParse('$total') ?? list.length;
-      _cache[cacheKey] = _NotificationCacheEntry(items: list, total: normalizedTotal);
-      state = state.copyWith(loading: false, items: list, total: normalizedTotal);
+      final normalizedTotal = total is int
+          ? total
+          : int.tryParse('$total') ?? list.length;
+      _cache[cacheKey] = _NotificationCacheEntry(
+        items: list,
+        total: normalizedTotal,
+      );
+      state = state.copyWith(
+        loading: false,
+        items: list,
+        total: normalizedTotal,
+      );
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (request == _request) {
+        state = state.copyWith(loading: false, error: e.toString());
+      }
     }
   }
 
   Future<void> markRead(int id) async {
     await _repo.markRead(id);
+    _cache.clear();
     final updated = state.items.map((item) {
       if ((item['id'] ?? item['ID']) == id) {
         final copy = Map<String, dynamic>.from(item);
@@ -111,6 +135,7 @@ class NotificationNotifier extends StateNotifier<NotificationState> {
 
   Future<void> markAllRead() async {
     await _repo.markAllRead();
+    _cache.clear();
     final updated = state.items.map((item) {
       if (item['read_at'] == null) {
         final copy = Map<String, dynamic>.from(item);
@@ -131,5 +156,6 @@ class _NotificationCacheEntry {
   final int total;
   final DateTime fetchedAt;
 
-  _NotificationCacheEntry({required this.items, required this.total}) : fetchedAt = DateTime.now();
+  _NotificationCacheEntry({required this.items, required this.total})
+    : fetchedAt = DateTime.now();
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../../core/constants/app_colors.dart';
 
 /// 通用输入框组件
@@ -53,7 +54,7 @@ class AppInput extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final labelColor = isDark ? AppColors.gray300 : AppColors.gray700;
     final fillColor = enabled
-        ? (isDark ? AppColors.darkSurface.withOpacity(0.6) : AppColors.gray50)
+        ? (isDark ? AppColors.darkSurface.withOpacity(0.6) : AppColors.white)
         : (isDark ? AppColors.gray700.withOpacity(0.3) : AppColors.gray100);
     final outlineColor = isDark ? AppColors.gray700 : AppColors.gray300;
     return Column(
@@ -86,34 +87,32 @@ class AppInput extends StatelessWidget {
           focusNode: focusNode,
           decoration: InputDecoration(
             hintText: hint,
+            counterText: maxLines == 1 ? '' : null,
             errorText: errorText,
             prefixIcon: prefixIcon,
             suffixIcon: suffixIcon != null
-                ? IconButton(
-                    icon: suffixIcon!,
-                    onPressed: onSuffixIconPressed,
-                  )
+                ? IconButton(icon: suffixIcon!, onPressed: onSuffixIconPressed)
                 : null,
             filled: true,
             fillColor: fillColor,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(2),
               borderSide: BorderSide(color: outlineColor),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(2),
               borderSide: BorderSide(color: outlineColor),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(2),
               borderSide: BorderSide(color: colorScheme.primary),
             ),
             errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(2),
               borderSide: BorderSide(color: AppColors.danger),
             ),
             focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(2),
               borderSide: BorderSide(color: AppColors.danger),
             ),
             contentPadding: const EdgeInsets.symmetric(

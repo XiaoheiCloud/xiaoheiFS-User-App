@@ -1,3 +1,4 @@
+import '../../widgets/common/desk.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import '../../../core/utils/avatar_url.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/common/app_button.dart';
 import '../../widgets/common/app_input.dart';
+import '../../widgets/common/console_header.dart';
 
 class SecurityCenterPage extends ConsumerStatefulWidget {
   const SecurityCenterPage({super.key});
@@ -452,14 +454,16 @@ class _SecurityCenterPageState extends ConsumerState<SecurityCenterPage> {
         child: RefreshIndicator(
           onRefresh: _load,
           child: _loading
-              ? ListView(
+              ? DeskList(
+                  header: const ConsoleHeader('安全中心'),
                   physics: const AlwaysScrollableScrollPhysics(),
                   children: const [
                     SizedBox(height: 220),
                     Center(child: CircularProgressIndicator()),
                   ],
                 )
-              : ListView(
+              : DeskList(
+                  header: const ConsoleHeader('安全中心'),
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(16),
                   children: [
@@ -909,7 +913,7 @@ class _SecurityCenterPageState extends ConsumerState<SecurityCenterPage> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppColors.gray100.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(2),
               ),
               child: Center(
                 child: SizedBox.square(

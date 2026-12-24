@@ -31,7 +31,7 @@ class AppStrings {
   static const String login = '登录';
   static const String logout = '退出登录';
   static const String username = '用户名';
-  static const String password = '<REDACTED>';
+  static const String password = '密码';
   static const String apiUrl = 'API 地址';
   static const String rememberMe = '记住我';
   static const String loginSuccess = '登录成功';
@@ -46,13 +46,13 @@ class AppStrings {
   static const String navVps = '云服务器';
   static const String navCart = '购物车';
   static const String navOrders = '订单管理';
-  static const String navWallet = '钱包充值';
+  static const String navWallet = '费用中心';
   static const String navTickets = '工单中心';
   static const String navRealname = '实名认证';
   static const String navProfile = '个人设置';
-  static const String navMore = '更多';
+  static const String navMore = '我的';
   static const String navNotifications = '消息中心';
-  static const String navApiManagement = 'API 管理';
+  static const String navApiManagement = 'API 密钥';
 
   // Dashboard
   static const String dashboard = '控制台';

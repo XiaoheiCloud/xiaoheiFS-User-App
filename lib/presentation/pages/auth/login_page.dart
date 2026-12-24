@@ -2,9 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../../core/config/api_config.dart';
 import '../../../core/constants/app_colors.dart';
@@ -12,12 +10,11 @@ import '../../../core/constants/app_strings.dart';
 import '../../../core/constants/input_limits.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/storage_service.dart';
-import '../../../core/update/update_service.dart';
-import '../../../core/utils/platform_utils.dart';
 import '../../../core/utils/validators.dart';
 import '../../providers/auth_provider.dart';
-import '../../widgets/common/app_button.dart';
+import '../../providers/site_provider.dart';
 import '../../widgets/common/app_input.dart';
+import 'auth_panel.dart';
 import 'gt4_helper.dart';
 
 /// 登录页面
@@ -37,7 +34,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   bool _obscurePassword = true;
   String? _errorMessage;
-  String _appVersionLabel = 'V1.2.0';
   bool _loadingSettings = false;
 
   String _loginMode = 'account';
@@ -50,8 +46,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   GeeTestResult _geetestResult = GeeTestResult.empty;
 
   late final ProviderSubscription<AuthState> _authSubscription;
-  static bool _hasCheckedUpdateInThisLaunch = false;
-  final UpdateService _updateService = UpdateService();
 
   @override
   void initState() {
@@ -74,8 +68,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       }
       _loadAuthSettings();
     });
-    _loadAppVersion();
-    _checkAppUpdateIfNeeded();
   }
 
   @override
@@ -87,80 +79,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     _apiUrlController.dispose();
     _captchaController.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadAppVersion() async {
-    try {
-      final info = await PackageInfo.fromPlatform();
-      if (!mounted) return;
-      setState(() {
-        _appVersionLabel = 'V${info.version}';
-      });
-    } catch (_) {
-      // Keep fallback version label.
-    }
-  }
-
-  Future<void> _checkAppUpdateIfNeeded() async {
-    if (_hasCheckedUpdateInThisLaunch) return;
-    _hasCheckedUpdateInThisLaunch = true;
-
-    final platform = getPlatformUtils();
-    if (!platform.isAndroid) return;
-
-    try {
-      final info = await PackageInfo.fromPlatform();
-      final buildNumber = int.tryParse(info.buildNumber) ?? 0;
-      final update = await _updateService.checkForUpdate(
-        packageName: info.packageName,
-        versionCode: buildNumber,
-      );
-      if (!mounted || update == null || !update.hasUpdate) return;
-      await _showUpdateDialog(update);
-    } catch (_) {
-      // Keep login flow unaffected if update check fails.
-    }
-  }
-
-  Future<void> _showUpdateDialog(AppUpdateInfo update) async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: !update.forceUpdate,
-      builder: (context) {
-        return PopScope(
-          canPop: !update.forceUpdate,
-          child: AlertDialog(
-            title: Text('发现新版本 V${update.latestVersion}'),
-            content: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('版本号: ${update.latestVersionCode}'),
-                  const SizedBox(height: 10),
-                  const Text('更新说明:'),
-                  const SizedBox(height: 6),
-                  Text(update.changelog.isEmpty ? '暂无更新说明' : update.changelog),
-                ],
-              ),
-            ),
-            actions: [
-              if (!update.forceUpdate)
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('稍后'),
-                ),
-              FilledButton(
-                onPressed: () async {
-                  await _updateService.openUpdateLink(update.apkUrl);
-                },
-                child: Text(update.forceUpdate ? '立即更新(必需)' : '立即更新'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   Future<void> _loadAuthSettings() async {
@@ -320,8 +238,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       final redirect = GoRouterState.of(
         context,
       ).uri.queryParameters['redirect'];
-      if (redirect != null && redirect.isNotEmpty) {
-        context.go(Uri.decodeComponent(redirect));
+      if (redirect != null &&
+          (redirect == '/console' || redirect.startsWith('/console/'))) {
+        context.go(redirect);
       } else {
         context.go('/console');
       }
@@ -335,201 +254,130 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-
-    return Scaffold(
-      backgroundColor: isLight ? cs.surface : AppColors.darkBackground,
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 30, 24, 20),
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: IconButton(
-                      tooltip: 'API 设置',
-                      onPressed: _openApiSettingsDialog,
-                      icon: const Icon(Icons.settings_outlined),
-                    ),
-                  ),
-                  _buildHeader(),
-                  const SizedBox(height: 28),
-                  _buildModeTabs(),
-                  const SizedBox(height: 20),
-                  if (_loginMode == 'account')
-                    AppInput(
-                      label: '账号',
-                      hint: '请输入用户名/邮箱',
-                      controller: _accountController,
-                      prefixIcon: const Icon(Icons.person_outline),
-                      maxLength: InputLimits.email,
-                      textInputAction: TextInputAction.next,
-                    )
-                  else
-                    AppInput(
-                      label: '手机号',
-                      hint: '请输入手机号',
-                      controller: _phoneController,
-                      prefixIcon: const Icon(Icons.phone_outlined),
-                      keyboardType: TextInputType.phone,
-                      maxLength: InputLimits.phone,
-                      textInputAction: TextInputAction.next,
-                    ),
-                  const SizedBox(height: 16),
-                  AppInput(
-                    label: AppStrings.password,
-                    hint: AppStrings.inputPassword,
-                    controller: _passwordController,
-                    obscureText: _obscurePassword,
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: Icon(
-                      _obscurePassword
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                    ),
-                    onSuffixIconPressed: () {
-                      setState(() {
-                        _obscurePassword = !_obscurePassword;
-                      });
-                    },
-                    maxLength: InputLimits.password,
-                    textInputAction: TextInputAction.done,
-                    onFieldSubmitted: (_) => _login(),
-                  ),
-                  if (_loadingSettings)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: LinearProgressIndicator(minHeight: 2),
-                    ),
-                  if (_loginCaptchaEnabled) ...[
-                    const SizedBox(height: 12),
-                    _buildCaptchaWidget(),
-                  ],
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton(
-                        onPressed: () => context.push('/forgot-password'),
-                        child: const Text('找回密码'),
-                      ),
-                      TextButton(
-                        onPressed: () => context.push('/register'),
-                        child: const Text('注册'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  if (_errorMessage != null)
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppColors.danger.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.danger.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.error_outline,
-                            color: AppColors.danger,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _errorMessage!,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: AppColors.danger,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (_errorMessage != null) const SizedBox(height: 14),
-                  AppButton(
-                    text: AppStrings.login,
-                    onPressed: _login,
-                    isLoading: authState.isLoading,
-                  ),
-                  const SizedBox(height: 24),
-                  Center(
-                    child: Text(
-                      '${AppStrings.appName} $_appVersionLabel',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isLight
-                            ? cs.onSurfaceVariant
-                            : AppColors.gray400,
-                      ),
-                    ),
-                  ),
-                ],
+    return AuthPanel(
+      title: '欢迎登录{site}',
+      description: '请使用本站账号登录，妥善保管登录凭证',
+      settings: _openApiSettingsDialog,
+      children: [
+        _buildModeTabs(),
+        const SizedBox(height: 20),
+        if (_loginMode == 'account')
+          AppInput(
+            hint: '请输入用户名或邮箱',
+            controller: _accountController,
+            prefixIcon: const Icon(Icons.person_outline),
+            maxLength: InputLimits.email,
+            textInputAction: TextInputAction.next,
+          )
+        else
+          AppInput(
+            hint: '请输入手机号',
+            controller: _phoneController,
+            prefixIcon: const Icon(Icons.phone_outlined),
+            keyboardType: TextInputType.phone,
+            maxLength: InputLimits.phone,
+            textInputAction: TextInputAction.next,
+          ),
+        const SizedBox(height: 16),
+        AppInput(
+          hint: AppStrings.inputPassword,
+          controller: _passwordController,
+          obscureText: _obscurePassword,
+          prefixIcon: const Icon(Icons.lock_outline),
+          suffixIcon: Icon(
+            _obscurePassword
+                ? Icons.visibility_outlined
+                : Icons.visibility_off_outlined,
+          ),
+          onSuffixIconPressed: () {
+            setState(() {
+              _obscurePassword = !_obscurePassword;
+            });
+          },
+          maxLength: InputLimits.password,
+          textInputAction: TextInputAction.done,
+          onFieldSubmitted: (_) => _login(),
+        ),
+        if (_loadingSettings)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: LinearProgressIndicator(minHeight: 2),
+          ),
+        if (_loginCaptchaEnabled) ...[
+          const SizedBox(height: 12),
+          _buildCaptchaWidget(),
+        ],
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            TextButton(
+              onPressed: () => context.push('/forgot-password'),
+              child: const Text('忘记密码？'),
+            ),
+            TextButton(
+              onPressed: () => context.push('/register'),
+              child: const Text('免费注册'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_errorMessage != null)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.danger.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(2),
+              border: Border.all(
+                color: AppColors.danger.withValues(alpha: 0.5),
               ),
             ),
+            child: Row(
+              children: [
+                Icon(Icons.error_outline, color: AppColors.danger, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _errorMessage!,
+                    style: TextStyle(fontSize: 14, color: AppColors.danger),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        if (_errorMessage != null) const SizedBox(height: 14),
+        AccessSubmit('登录', _login, authState.isLoading),
+      ],
     );
   }
 
   Widget _buildModeTabs() {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    final bg = isLight
-        ? const Color(0xFFF2F4F7)
-        : AppColors.gray800;
-
-    Widget segment({required String keyValue, required String label}) {
-      final selected = _loginMode == keyValue;
+    final colors = Theme.of(context).colorScheme;
+    Widget tab(String mode, String label) {
+      final selected = _loginMode == mode;
       return Expanded(
-        child: GestureDetector(
-          onTap: selected
-              ? null
-              : () {
-                  setState(() {
-                    _loginMode = keyValue;
-                    _errorMessage = null;
-                  });
-                },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(vertical: 10),
+        child: InkWell(
+          onTap: () => setState(() {
+            _loginMode = mode;
+            _errorMessage = null;
+          }),
+          child: Container(
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(vertical: 12),
             decoration: BoxDecoration(
-              color: selected
-                  ? (isLight
-                        ? const Color(0xFFDCEBFF)
-                        : cs.primary.withValues(alpha: 0.95))
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: selected
-                  ? Border.all(
-                      color: isLight
-                          ? const Color(0xFFB9D5FF)
-                          : cs.primary.withValues(alpha: 0.9),
-                    )
-                  : null,
+              border: Border(
+                bottom: BorderSide(
+                  color: selected ? colors.primary : colors.outlineVariant,
+                  width: selected ? 2 : 1,
+                ),
+              ),
             ),
             child: Text(
               label,
-              textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: selected
-                    ? (isLight ? const Color(0xFF1F4E8C) : cs.onPrimary)
-                    : (isLight ? const Color(0xFF3F4752) : AppColors.gray300),
+                fontSize: 15,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                color: selected ? colors.primary : colors.onSurfaceVariant,
               ),
             ),
           ),
@@ -537,25 +385,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isLight
-              ? const Color(0xFFD4DAE3)
-              : cs.outlineVariant.withValues(alpha: 0.3),
-        ),
-      ),
-      child: Row(
-        children: [
-          segment(keyValue: 'account', label: '账号登录'),
-          const SizedBox(width: 4),
-          segment(keyValue: 'phone', label: '手机号登录'),
-        ],
-      ),
-    );
+    return Row(children: [tab('account', '账号登录'), tab('phone', '手机号登录')]);
   }
 
   Future<void> _openApiSettingsDialog() async {
@@ -740,7 +570,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       ),
     );
 
-    if (saved == true) {
+    if (saved == true && mounted) {
+      ref.read(siteProvider.notifier).fetchSettings();
       _apiUrlController.text =
           StorageService.instance.getApiBaseUrl() ??
           ApiClient.instance.dio.options.baseUrl;
@@ -809,7 +640,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 width: 120,
                 height: 40,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(2),
                   border: Border.all(
                     color: isLight ? cs.outlineVariant : AppColors.gray700,
                   ),
@@ -866,7 +697,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       height: 46,
       decoration: BoxDecoration(
         color: passed ? AppColors.success : AppColors.primary,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(2),
         boxShadow: [
           BoxShadow(
             color: (passed ? AppColors.success : AppColors.primary).withValues(
@@ -880,7 +711,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(2),
           onTap: enabled ? _verifyGeeTest : null,
           child: Center(
             child: loading
@@ -982,39 +813,5 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       return '账号或密码错误';
     }
     return text;
-  }
-
-  Widget _buildHeader() {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    return Column(
-      children: [
-        SizedBox(
-          width: 100,
-          height: 100,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: SvgPicture.asset('assets/app_icon.svg', fit: BoxFit.contain),
-          ),
-        ),
-        const SizedBox(height: 24),
-        Text(
-          AppStrings.appTitle,
-          style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.bold,
-            color: isLight ? cs.onSurface : AppColors.gray100,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '请登录您的账户',
-          style: TextStyle(
-            fontSize: 14,
-            color: isLight ? cs.onSurfaceVariant : AppColors.gray400,
-          ),
-        ),
-      ],
-    );
   }
 }

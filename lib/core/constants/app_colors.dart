@@ -1,19 +1,19 @@
 import 'package:flutter/material.dart';
 
 /// 应用颜色主题
-/// 参考Vue前端的Premium Blue主题
+/// 与网页端控制台共用的色板
 class AppColors {
   AppColors._();
 
   // 主色 - 蓝色
-  static const Color primary = Color(0xFF0066FF);
-  static const Color primaryLight = Color(0xFF3385FF);
-  static const Color primaryDark = Color(0xFF0052CC);
+  static const Color primary = Color(0xFF0052D9);
+  static const Color primaryLight = Color(0xFF1677FF);
+  static const Color primaryDark = Color(0xFF003CAB);
 
   // 状态颜色
-  static const Color success = Color(0xFF059669);
-  static const Color warning = Color(0xFFD97706);
-  static const Color danger = Color(0xFFDC2626);
+  static const Color success = Color(0xFF00875F);
+  static const Color warning = Color(0xFFD66800);
+  static const Color danger = Color(0xFFD54941);
   static const Color info = Color(0xFF0284C7);
 
   // 中性色
@@ -26,14 +26,14 @@ class AppColors {
   static const Color gray200 = Color(0xFFE5E7EB);
   static const Color gray300 = Color(0xFFD1D5DB);
   static const Color gray400 = Color(0xFF9CA3AF);
-  static const Color gray500 = Color(0xFF6B7280);
+  static const Color gray500 = Color(0xFF626E82);
   static const Color gray600 = Color(0xFF4B5563);
   static const Color gray700 = Color(0xFF374151);
   static const Color gray800 = Color(0xFF1F2937);
-  static const Color gray900 = Color(0xFF111827);
+  static const Color gray900 = Color(0xFF151D2C);
 
   // 背景色
-  static const Color background = Color(0xFFF9FAFB);
+  static const Color background = Color(0xFFF3F6FB);
   static const Color surface = Color(0xFFFFFFFF);
   static const Color surfaceVariant = Color(0xFFF3F4F6);
 
@@ -43,17 +43,17 @@ class AppColors {
   static const Color darkPrimary = Color(0xFF3B82F6);
 
   // VPS状态颜色
-  static const Color vpsRunning = Color(0xFF059669);
-  static const Color vpsStopped = Color(0xFFDC2626);
-  static const Color vpsPending = Color(0xFFD97706);
-  static const Color vpsSuspended = Color(0xFF6B7280);
+  static const Color vpsRunning = Color(0xFF00875F);
+  static const Color vpsStopped = Color(0xFFD54941);
+  static const Color vpsPending = Color(0xFFD66800);
+  static const Color vpsSuspended = Color(0xFF626E82);
 
   // 订单状态颜色
-  static const Color orderPending = Color(0xFFD97706);
-  static const Color orderPaid = Color(0xFF059669);
-  static const Color orderCancelled = Color(0xFFDC2626);
-  static const Color orderRefunded = Color(0xFF6B7280);
-  static const Color orderCompleted = Color(0xFF0066FF);
+  static const Color orderPending = Color(0xFFD66800);
+  static const Color orderPaid = Color(0xFF00875F);
+  static const Color orderCancelled = Color(0xFFD54941);
+  static const Color orderRefunded = Color(0xFF626E82);
+  static const Color orderCompleted = Color(0xFF0052D9);
 }
 
 /// 状态标签颜色扩展

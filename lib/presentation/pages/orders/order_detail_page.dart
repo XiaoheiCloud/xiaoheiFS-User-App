@@ -1,18 +1,24 @@
+import '../../widgets/common/provider_payment.dart';
+import '../../widgets/common/desk.dart';
+import '../cart/cart_line.dart';
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../widgets/common/console_dialog.dart';
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_strings.dart';
+
 import '../../../core/constants/input_limits.dart';
-import '../../../core/config/api_config.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/utils/money_formatter.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/order_provider.dart';
 import '../../providers/vps_provider.dart';
+import '../../widgets/common/console_header.dart';
 import '../../widgets/common/status_tag.dart';
 
 class OrderDetailPage extends ConsumerStatefulWidget {
@@ -30,26 +36,12 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
   bool _autoNavigated = false;
   ProviderSubscription<OrderDetailState>? _detailSub;
 
-  String _resolveBackendOrigin() {
-    final configured = Uri.tryParse(ApiConfig.baseUrl.trim());
-    if (configured != null &&
-        (configured.scheme == 'http' || configured.scheme == 'https') &&
-        configured.host.isNotEmpty) {
-      final port = configured.hasPort ? ':${configured.port}' : '';
-      return '${configured.scheme}://${configured.host}$port';
-    }
-    final base = Uri.base;
-    if (base.scheme == 'http' || base.scheme == 'https') {
-      return base.origin;
-    }
-    return '';
-  }
-
   @override
   void initState() {
     super.initState();
     Future.microtask(() async {
       await ref.read(orderDetailProvider.notifier).fetchDetail(widget.id);
+      if (!mounted) return;
       ref.read(catalogProvider.notifier).fetchCatalog();
       await _loadProviders();
     });
@@ -57,6 +49,10 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
       prev,
       next,
     ) {
+      if ('${next.order?['id'] ?? next.order?['ID']}' != '${widget.id}') {
+        _stopPolling();
+        return;
+      }
       final isProv = _isProvisioning(next);
       if (isProv) {
         _startPolling();
@@ -82,10 +78,15 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
           .read(orderRepositoryProvider)
           .listPaymentProviders();
       final items = res['items'];
-      if (items is List) {
+      if (mounted && items is List) {
         setState(() {
           _paymentProviders = items
-              .map((e) => e is Map<String, dynamic> ? e : <String, dynamic>{})
+              .whereType<Map<String, dynamic>>()
+              .where(
+                (e) =>
+                    e['enabled'] != false &&
+                    (e['key'] ?? e['code'] ?? '').toString().isNotEmpty,
+              )
               .toList();
         });
       }
@@ -175,8 +176,16 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
     return Scaffold(
       body: state.loading
           ? const Center(child: CircularProgressIndicator())
-          : state.error != null
-          ? Center(child: Text(state.error!))
+          : state.error != null ||
+                '${state.order?['id'] ?? state.order?['ID']}' != '${widget.id}'
+          ? Center(
+              child: TextButton(
+                onPressed: () => ref
+                    .read(orderDetailProvider.notifier)
+                    .fetchDetail(widget.id),
+                child: const Text('订单不存在或加载失败，点击重试'),
+              ),
+            )
           : _buildContent(context, state),
     );
   }
@@ -187,153 +196,309 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
     final orderNo = order['order_no'] ?? order['OrderNo'] ?? '';
     final total = order['total_amount'] ?? order['TotalAmount'] ?? 0;
     final createdAt = order['created_at'] ?? order['CreatedAt'] ?? '';
-    final totalValue = total is num
-        ? total.toDouble()
-        : double.tryParse(total.toString()) ?? 0;
-    final amountColor = totalValue < 0 ? AppColors.success : AppColors.primary;
-    final packages = ref.watch(catalogProvider).packages;
-    final stepIndex = _orderStepIndex(status);
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildHeader(orderNo, status),
-          const SizedBox(height: 16),
-          _buildStatsBanner(
-            orderNo: orderNo.toString(),
-            total: MoneyFormatter.format(total),
-            createdAt: DateFormatter.formatIso(createdAt),
-            amountColor: amountColor,
-          ),
-          const SizedBox(height: 16),
-          _buildProgressSection(stepIndex),
-          const SizedBox(height: 16),
-          _buildActions(context, status, total),
-          const SizedBox(height: 16),
-          _buildItems(state.items, packages),
-          const SizedBox(height: 16),
-          _buildPayments(state.payments),
-        ],
-      ),
+    final catalog = ref.watch(catalogProvider);
+    final colors = Theme.of(context).colorScheme;
+    final dim = TextStyle(fontSize: 12, color: colors.onSurfaceVariant);
+    const strong = TextStyle(fontWeight: FontWeight.w600, fontSize: 16);
+    const steps = ['草稿', '待支付', '待审核', '已通过', '开通中', '已完成'];
+    final active = _orderStepIndex(status);
+    final pending = status == 'pending_payment';
+    final balance = double.tryParse('${_findProvider("balance")?["balance"]}');
+    final insufficient = balance != null && balance < decimal(total);
+    final hasOther = _paymentProviders.any(
+      (p) => (p['key'] ?? p['code']) != 'balance',
     );
-  }
-
-  Widget _buildHeader(String orderNo, String status) {
-    return Row(
+    void recharge() =>
+        context.go('/console/billing?tab=recharge&order=${widget.id}');
+    final notice = switch (status) {
+      'pending_review' => '等待管理员审核。${order['pending_reason'] ?? ''}',
+      'rejected' => '订单已驳回　${order['rejected_reason'] ?? ''}',
+      'active' => '订单已完成',
+      'pending_payment' when _paymentProviders.isEmpty =>
+        '暂无可用支付方式，请刷新订单或联系支持。',
+      _ => '',
+    };
+    return DeskList(
+      header: const ConsoleHeader('订单详情'),
       children: [
-        const Icon(Icons.shopping_cart, color: AppColors.primary),
-        const SizedBox(width: 8),
-        const Expanded(
-          child: Text(
-            '订单详情',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-        ),
-        StatusTag.order(status),
-      ],
-    );
-  }
-
-  Widget _buildStatsBanner({
-    required String orderNo,
-    required String total,
-    required String createdAt,
-    required Color amountColor,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHigh.withValues(alpha: isLight ? 0.9 : 0.5),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: isLight ? 0.38 : 0.3),
-        ),
-      ),
-      child: Row(
-        children: [
-          _statItem(
-            Icons.description,
-            '订单号',
-            orderNo,
-            onValueTap: orderNo.isEmpty ? null : () => _copyOrderNo(orderNo),
-          ),
-          _divider(),
-          _statItem(
-            Icons.payments,
-            '订单金额',
-            total,
-            valueColor: amountColor,
-            valueSize: 18,
-          ),
-          _divider(),
-          _statItem(Icons.schedule, '创建时间', createdAt),
-        ],
-      ),
-    );
-  }
-
-  Widget _statItem(
-    IconData icon,
-    String label,
-    String value, {
-    Color? valueColor,
-    double valueSize = 14,
-    VoidCallback? onValueTap,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    return Expanded(
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: cs.onSurfaceVariant),
-          const SizedBox(width: 8),
-          Expanded(
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: cs.onSurfaceVariant,
-                  ),
+                Row(
+                  children: [
+                    Expanded(child: Text('订单 #${widget.id}', style: strong)),
+                    StatusTag.order(status),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                GestureDetector(
-                  onTap: onValueTap,
-                  behavior: HitTestBehavior.opaque,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          value.isEmpty ? '-' : value,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: valueSize,
-                            color: valueColor ?? cs.onSurface,
+                const SizedBox(height: 14),
+                for (final item in state.items)
+                  Builder(
+                    builder: (ctx) {
+                      final row = CartLine(item, catalog);
+                      return Column(
+                        children: [
+                          const Divider(),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item['name'] ?? row.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      _formatSpec(item, catalog.packages),
+                                      style: dim.copyWith(height: 1.6),
+                                    ),
+                                    Text(
+                                      "明细 #${item['id'] ?? '—'}　套餐 #${item['package_id'] ?? '—'}",
+                                      style: dim,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                flex: 2,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                    row.location,
+                                    style: dim,
+                                    textAlign: TextAlign.right,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (onValueTap != null) ...[
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.copy,
-                          size: 14,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ],
-                    ],
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "${row.os}\n系统 #${item['system_id'] ?? '—'}",
+                                  style: dim,
+                                ),
+                              ),
+                              Text(
+                                item['duration_months'] == null
+                                    ? '—'
+                                    : "${item['duration_months']} 个月",
+                                style: dim,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text('${row.quantity} 台', style: dim),
+                              ),
+                              Text(
+                                money(row.cents / 100),
+                                style: strong.copyWith(
+                                  color: AppColors.warning,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+                        ],
+                      );
+                    },
                   ),
+                const Divider(),
+                const SizedBox(height: 14),
+                const Text('合计'),
+                if (balance != null) Text('可用余额 ${money(balance)}', style: dim),
+                if (decimal(order['coupon_discount']) > 0)
+                  Text(
+                    '已优惠 ${money(decimal(order['coupon_discount']))}',
+                    style: dim,
+                  ),
+                const SizedBox(height: 8),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      money(decimal(total)),
+                      style: strong.copyWith(
+                        fontSize: 20,
+                        color: AppColors.warning,
+                      ),
+                    ),
+                    if (pending || status == 'pending_review')
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TextButton(
+                            onPressed: () => _cancelOrder(context),
+                            child: const Text('取消订单'),
+                          ),
+                          if (pending && insufficient && hasOther)
+                            TextButton(
+                              onPressed: recharge,
+                              child: const Text('去充值'),
+                            ),
+                          if (pending && insufficient && !hasOther)
+                            FilledButton(
+                              onPressed: recharge,
+                              child: const Text('余额不足，去充值'),
+                            )
+                          else if (pending)
+                            FilledButton(
+                              onPressed: _paymentProviders.isEmpty
+                                  ? null
+                                  : () => _openPayDialog(context, total),
+                              child: Text(
+                                balance != null && !hasOther ? '余额支付' : '立即支付',
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+                if (notice.isNotEmpty) const SizedBox(height: 16),
+                if (notice.isNotEmpty)
+                  Container(
+                    color: colors.primary.withValues(alpha: .09),
+                    padding: const EdgeInsets.all(12),
+                    child: Text(notice, style: const TextStyle(fontSize: 13)),
+                  ),
+                const SizedBox(height: 15),
+                InkWell(
+                  onTap: () => _copyOrderNo('$orderNo'),
+                  child: Text('订单号 $orderNo', style: dim),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '创建时间 ${DateFormatter.formatIso(createdAt.toString())}',
+                        style: dim,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        ref
+                            .read(orderDetailProvider.notifier)
+                            .refresh(widget.id);
+                        _loadProviders();
+                      },
+                      child: const Text('刷新订单'),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('开通进度', style: strong),
+                const SizedBox(height: 12),
+                if (active < 0)
+                  StatusTag.order(status)
+                else
+                  LayoutBuilder(
+                    builder: (ctx, box) {
+                      final cols = box.maxWidth >= 510 ? 6 : 3;
+                      return Wrap(
+                        runSpacing: 18,
+                        children: [
+                          for (final (i, label) in steps.indexed)
+                            SizedBox(
+                              width: box.maxWidth / cols,
+                              child: Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: i % cols == 0
+                                            ? const SizedBox()
+                                            : Divider(
+                                                color: i <= active
+                                                    ? colors.primary
+                                                    : null,
+                                              ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                        child: i < active
+                                            ? Icon(
+                                                Icons.check_circle_outline,
+                                                color: colors.primary,
+                                                size: 23,
+                                              )
+                                            : CircleAvatar(
+                                                radius: 12,
+                                                backgroundColor: i == active
+                                                    ? colors.primary
+                                                    : colors.outlineVariant,
+                                                child: Text(
+                                                  '${i + 1}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: i == active
+                                                        ? Colors.white
+                                                        : colors
+                                                              .onSurfaceVariant,
+                                                  ),
+                                                ),
+                                              ),
+                                      ),
+                                      Expanded(
+                                        child: (i + 1) % cols == 0
+                                            ? const SizedBox()
+                                            : Divider(
+                                                color: i < active
+                                                    ? colors.primary
+                                                    : null,
+                                              ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: i == active
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildPayments(state.payments),
+      ],
     );
   }
 
@@ -345,277 +510,6 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
     ).showSnackBar(const SnackBar(content: Text('订单号已复制')));
   }
 
-  Widget _divider() {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    return Container(
-      width: 1,
-      height: 36,
-      margin: const EdgeInsets.symmetric(horizontal: 12),
-      color: cs.outlineVariant.withValues(alpha: isLight ? 0.52 : 0.38),
-    );
-  }
-
-  Widget _buildProgressSection(int stepIndex) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    final steps = const ['草稿', '待支付', '待审核', '已通过', '开通中', '已生效'];
-    final current = stepIndex.clamp(0, steps.length - 1);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Text(
-                  '订单进度',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: isLight ? 0.14 : 0.2),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: cs.primary.withValues(
-                        alpha: isLight ? 0.28 : 0.34,
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    '当前：${steps[current]}',
-                    style: TextStyle(
-                      color: cs.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: List.generate(steps.length * 2 - 1, (i) {
-                if (i.isOdd) {
-                  final connectorIndex = i ~/ 2;
-                  final done = connectorIndex < current;
-                  return Expanded(
-                    child: Container(
-                      height: 2,
-                      margin: const EdgeInsets.only(bottom: 18),
-                      color: done
-                          ? AppColors.success
-                          : cs.outlineVariant.withValues(
-                              alpha: isLight ? 0.58 : 0.4,
-                            ),
-                    ),
-                  );
-                }
-                final index = i ~/ 2;
-                final isDone = index < current;
-                final isCurrent = index == current;
-                return Expanded(
-                  child: _progressNode(
-                    label: steps[index],
-                    index: index,
-                    isDone: isDone,
-                    isCurrent: isCurrent,
-                  ),
-                );
-              }),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _progressNode({
-    required String label,
-    required int index,
-    required bool isDone,
-    required bool isCurrent,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    final bg = isDone
-        ? AppColors.success
-        : isCurrent
-        ? AppColors.primary
-        : cs.surfaceContainerHighest.withValues(alpha: isLight ? 0.95 : 0.68);
-    final border = isDone
-        ? AppColors.success
-        : isCurrent
-        ? AppColors.primary
-        : cs.outlineVariant.withValues(alpha: isLight ? 0.5 : 0.35);
-    final labelColor = isDone
-        ? AppColors.success
-        : isCurrent
-        ? AppColors.primary
-        : cs.onSurfaceVariant;
-    return Column(
-      children: [
-        Container(
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: bg,
-            shape: BoxShape.circle,
-            border: Border.all(color: border),
-          ),
-          alignment: Alignment.center,
-          child: isDone
-              ? const Icon(Icons.check, size: 16, color: Colors.white)
-              : Text(
-                  '${index + 1}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: isCurrent ? Colors.white : cs.onSurfaceVariant,
-                  ),
-                ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
-            color: labelColor,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActions(BuildContext context, String status, dynamic total) {
-    return Wrap(
-      spacing: 12,
-      runSpacing: 8,
-      children: [
-        ElevatedButton.icon(
-          onPressed: () =>
-              ref.read(orderDetailProvider.notifier).refresh(widget.id),
-          icon: const Icon(Icons.refresh),
-          label: const Text(AppStrings.refresh),
-        ),
-        OutlinedButton.icon(
-          onPressed: status == 'pending_payment' || status == 'pending_review'
-              ? () => _cancelOrder(context)
-              : null,
-          icon: const Icon(Icons.cancel),
-          label: const Text(AppStrings.cancelOrder),
-        ),
-        ElevatedButton.icon(
-          onPressed: status == 'pending_payment'
-              ? () => _openPayDialog(context, total)
-              : null,
-          icon: const Icon(Icons.payments),
-          label: const Text(AppStrings.payNow),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildItems(
-    List<Map<String, dynamic>> items,
-    List<Map<String, dynamic>> packages,
-  ) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.list_alt, size: 18, color: AppColors.primary),
-                const SizedBox(width: 6),
-                const Text(
-                  '商品详情',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '${items.length} 个商品',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (items.isEmpty)
-              const Text('暂无订单项')
-            else
-              ...items.map((item) {
-                final name =
-                    item['name'] ??
-                    item['Name'] ??
-                    item['product_name'] ??
-                    '商品';
-                final amount = item['amount'] ?? item['price'] ?? 0;
-                final qty = item['qty'] ?? item['quantity'] ?? 1;
-                final status = item['status'] ?? item['Status'] ?? '';
-                final specText = _formatSpec(item, packages);
-                return ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    vertical: 6,
-                    horizontal: 8,
-                  ),
-                  title: Text(
-                    '$name',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SizedBox(height: 4),
-                      Text(
-                        specText,
-                        style: const TextStyle(color: AppColors.gray500),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '数量: $qty',
-                        style: const TextStyle(color: AppColors.gray500),
-                      ),
-                    ],
-                  ),
-                  trailing: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        MoneyFormatter.format(amount),
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 6),
-                      StatusTag.order(status.toString()),
-                    ],
-                  ),
-                );
-              }),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildPayments(List<Map<String, dynamic>> payments) {
     return Card(
       child: Padding(
@@ -623,10 +517,10 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('支付记录', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Text('历史付款', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             if (payments.isEmpty)
-              const Text('暂无支付记录')
+              const Text('暂无付款记录')
             else
               ...payments.map((p) {
                 final method = p['method'] ?? p['Method'] ?? '';
@@ -705,7 +599,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
       'active',
     ];
     final idx = steps.indexOf((status ?? '').toLowerCase());
-    return idx < 0 ? 0 : idx;
+    return idx;
   }
 
   Map<String, dynamic>? _findPackage(
@@ -773,6 +667,17 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
   }
 
   Future<void> _cancelOrder(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ConsoleDialog(
+        title: '取消订单',
+        cancel: '返回',
+        confirm: '确认取消',
+        onSubmit: () => Navigator.pop(ctx, true),
+        children: [Text('订单 #${widget.id} 取消后无法恢复。')],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
     try {
       await ref.read(orderRepositoryProvider).cancelOrder(widget.id);
       if (mounted) {
@@ -792,10 +697,16 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
 
   Future<void> _openPayDialog(BuildContext context, dynamic total) async {
     String? method;
-    final amountController = TextEditingController(text: '${total ?? 0}');
-    final noteController = TextEditingController();
+    var amountString = decimal(total).toStringAsFixed(2),
+        note = '',
+        tradeNo = '',
+        screenshot = '';
+    bool busy = false;
+    String? error;
+    final balance = double.tryParse('${_findProvider("balance")?["balance"]}');
+    final insufficient = balance != null && balance < decimal(total);
     final Map<String, dynamic> extraValues = {};
-    final Map<String, TextEditingController> fieldControllers = {};
+
     List<Map<String, dynamic>> schemaFields = [];
     String instructions = '';
 
@@ -829,282 +740,288 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
           provider?['schema_json']?.toString(),
         );
       }
-      fieldControllers.clear();
+      error = null;
+      if (key == 'wechat_jsapi' &&
+          !schemaFields.any((field) => field['key'] == 'openid'))
+        schemaFields = [
+          ...schemaFields,
+          {'key': 'openid', 'label': '微信 OpenID', 'required': true},
+        ];
       extraValues.clear();
       for (final field in schemaFields) {
         final fieldKey = field['key']?.toString() ?? '';
         final defaultValue = field['default'];
         extraValues[fieldKey] = defaultValue;
-        if (field['type'] != 'boolean' && field['type'] != 'select') {
-          fieldControllers[fieldKey] = TextEditingController(
-            text: defaultValue?.toString() ?? '',
-          );
-        }
       }
+    }
+
+    if (_paymentProviders.length == 1) {
+      final provider = _paymentProviders.single;
+      setProviderFields((provider['key'] ?? provider['code'])?.toString());
     }
 
     await showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
-          title: const Text('发起支付'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  value: method,
-                  decoration: const InputDecoration(labelText: '支付方式'),
-                  items: _paymentProviders
-                      .map(
-                        (e) => DropdownMenuItem<String>(
-                          value: e['key']?.toString() ?? e['code']?.toString(),
-                          child: Text(
-                            e['name']?.toString() ??
-                                e['label']?.toString() ??
-                                '方式',
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    setModalState(() {
-                      setProviderFields(value);
-                    });
-                  },
-                ),
-                if (instructions.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(instructions),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  controller: amountController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '支付金额'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: noteController,
-                  maxLength: InputLimits.paymentNote,
-                  decoration: const InputDecoration(labelText: '备注'),
-                ),
-                if (schemaFields.isNotEmpty) const SizedBox(height: 12),
-                ...schemaFields.map((field) {
-                  final fieldKey = field['key']?.toString() ?? '';
-                  final fieldLabel = field['label']?.toString() ?? fieldKey;
-                  final fieldType = field['type']?.toString() ?? 'text';
-                  final fieldPlaceholder =
-                      field['placeholder']?.toString() ?? '';
-                  final isRequired = field['required'] == true;
-                  if (fieldType == 'select') {
-                    final options = field['options'] is List
-                        ? field['options'] as List
-                        : [];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: DropdownButtonFormField<dynamic>(
-                        value: extraValues[fieldKey],
-                        decoration: InputDecoration(labelText: fieldLabel),
-                        items: options
-                            .map(
-                              (opt) => DropdownMenuItem<dynamic>(
-                                value: opt['value'],
-                                child: Text(
-                                  opt['label']?.toString() ??
-                                      opt['value']?.toString() ??
-                                      '',
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) => setModalState(() {
-                          extraValues[fieldKey] = value;
-                        }),
-                      ),
-                    );
-                  }
-                  if (fieldType == 'boolean') {
-                    final value = extraValues[fieldKey] == true;
-                    return SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(fieldLabel),
-                      value: value,
-                      onChanged: (val) => setModalState(() {
-                        extraValues[fieldKey] = val;
-                      }),
-                    );
-                  }
-
-                  final controller =
-                      fieldControllers[fieldKey] ??
-                      TextEditingController(
-                        text: extraValues[fieldKey]?.toString() ?? '',
-                      );
-                  fieldControllers[fieldKey] = controller;
-                  final maxLength = schemaFieldLimit(fieldKey);
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: TextField(
-                      controller: controller,
-                      keyboardType: fieldType == 'number'
-                          ? TextInputType.number
-                          : TextInputType.text,
-                      obscureText: fieldType == 'password',
-                      maxLines: fieldType == 'textarea' ? 3 : 1,
-                      maxLength: maxLength,
-                      decoration: InputDecoration(
-                        labelText: isRequired ? '$fieldLabel *' : fieldLabel,
-                        hintText: fieldPlaceholder,
-                      ),
-                      onChanged: (value) => extraValues[fieldKey] = value,
-                    ),
-                  );
-                }).toList(),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text(AppStrings.cancel),
-            ),
-            TextButton(
-              onPressed: () async {
-                if (method == null || method!.isEmpty) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('请选择支付方式')));
-                  return;
-                }
-                final amountText = amountController.text.trim();
-                if (!_moneyPattern.hasMatch(amountText)) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('金额格式不正确，最多保留2位小数')),
-                  );
-                  return;
-                }
-                final amount = double.parse(amountText);
-                if (amount <= 0) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('请输入有效金额')));
-                  return;
-                }
-                final note = noteController.text.trim();
-                if (runeLength(note) > InputLimits.paymentNote) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('备注长度不能超过 500 个字符')),
-                  );
-                  return;
-                }
-                for (final field in schemaFields) {
-                  final key = field['key']?.toString() ?? '';
-                  final limit = schemaFieldLimit(key);
-                  final val = extraValues[key];
-                  if (limit != null &&
-                      val is String &&
-                      runeLength(val.trim()) > limit) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          '${field['label'] ?? key}长度不能超过 $limit 个字符',
-                        ),
-                      ),
-                    );
+        builder: (context, setModalState) => ConsoleDialog(
+          title: '发起支付',
+          busy: busy,
+          error: error,
+          confirm: method == 'approval' ? '提交付款信息' : '确认支付',
+          onSubmit: method == null || (method == 'balance' && insufficient)
+              ? null
+              : () async {
+                  final amountText = amountString.trim();
+                  final amount = double.tryParse(amountText) ?? 0;
+                  if (method == 'approval' &&
+                      (!_moneyPattern.hasMatch(amountText) || amount <= 0)) {
+                    setModalState(() => error = '请输入有效金额，最多保留两位小数');
                     return;
                   }
-                  if (field['required'] == true) {
+                  for (final field in schemaFields) {
+                    final key = field['key']?.toString() ?? '';
                     final val = extraValues[key];
-                    if (val == null || (val is String && val.trim().isEmpty)) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('请填写${field['label'] ?? key}')),
+                    final limit = schemaFieldLimit(key);
+                    if (limit != null &&
+                        val is String &&
+                        runeLength(val.trim()) > limit) {
+                      setModalState(
+                        () =>
+                            error = '${field["label"] ?? key}长度不能超过 $limit 个字符',
+                      );
+                      return;
+                    }
+                    if ((field['required'] == true || key == 'openid') &&
+                        (val == null || val.toString().trim().isEmpty)) {
+                      setModalState(
+                        () => error = '请填写${field["label"] ?? key}',
                       );
                       return;
                     }
                   }
-                }
-                try {
-                  if (method == 'approval') {
-                    await ref.read(orderRepositoryProvider).submitOrderPayment(
-                      widget.id,
-                      {
-                        'method': method,
-                        'amount': amount,
-                        if (note.isNotEmpty) 'note': note,
-                      },
-                      idempotencyKey:
-                          'pay-${DateTime.now().millisecondsSinceEpoch}',
-                    );
+                  setModalState(() {
+                    busy = true;
+                    error = null;
+                  });
+                  try {
+                    if (method == 'approval') {
+                      await ref
+                          .read(orderRepositoryProvider)
+                          .submitOrderPayment(
+                            widget.id,
+                            {
+                              'method': method,
+                              'amount': amount,
+                              if (note.isNotEmpty) 'note': note,
+                              if (tradeNo.isNotEmpty) 'trade_no': tradeNo,
+                              if (screenshot.isNotEmpty)
+                                'screenshot_url': screenshot,
+                            },
+                            idempotencyKey:
+                                'pay-${DateTime.now().millisecondsSinceEpoch}',
+                          );
+                      if (context.mounted) {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('已提交审核支付信息')),
+                        );
+                        await ref
+                            .read(orderDetailProvider.notifier)
+                            .fetchDetail(widget.id);
+                      }
+                      return;
+                    }
+
+                    final extra = <String, dynamic>{};
+                    for (final field in schemaFields) {
+                      final key = field['key']?.toString() ?? '';
+                      final value = extraValues[key];
+                      if (value != null &&
+                          (!(value is String) || value.trim().isNotEmpty)) {
+                        extra[key] = value;
+                      }
+                    }
+
+                    final payload = {'method': method, 'extra': extra};
+                    final res = await ref
+                        .read(orderRepositoryProvider)
+                        .createOrderPayment(widget.id, payload);
+                    final result = res['data'] ?? res;
                     if (context.mounted) {
                       Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已提交审核支付信息')),
+                      if (!mounted) return;
+                      await _handlePaymentResult(
+                        this.context,
+                        method ?? '',
+                        result,
                       );
+                      if (!mounted) return;
                       await ref
                           .read(orderDetailProvider.notifier)
                           .fetchDetail(widget.id);
                     }
-                    return;
+                  } catch (e) {
+                    if (context.mounted)
+                      setModalState(() {
+                        busy = false;
+                        error = e.toString();
+                      });
                   }
-
-                  final extra = <String, dynamic>{};
-                  for (final field in schemaFields) {
-                    final key = field['key']?.toString() ?? '';
-                    final value = extraValues[key];
-                    if (value != null &&
-                        (!(value is String) || value.trim().isNotEmpty)) {
-                      extra[key] = value;
-                    }
-                  }
-
-                  final base = _resolveBackendOrigin();
-                  if (base.isEmpty) {
-                    throw Exception('无法确定后端地址，请先在设置中配置 API 地址');
-                  }
-                  final payload = {
-                    'method': method,
-                    'return_url': '$base/console/orders/${widget.id}',
-                    'notify_url': '$base/api/v1/payments/notify/$method',
-                    'extra': extra,
-                  };
-                  final res = await ref
-                      .read(orderRepositoryProvider)
-                      .createOrderPayment(widget.id, payload);
-                  final result = res['data'] ?? res;
-                  if (context.mounted) {
-                    Navigator.pop(context);
-                    await _handlePaymentResult(context, method ?? '', result);
-                    await ref
-                        .read(orderDetailProvider.notifier)
-                        .fetchDetail(widget.id);
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(e.toString())));
-                  }
-                }
+                },
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: method,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '支付方式'),
+              items: _paymentProviders
+                  .map(
+                    (e) => DropdownMenuItem<String>(
+                      value: e['key']?.toString() ?? e['code']?.toString(),
+                      child: Text(
+                        e['name']?.toString() ?? e['label']?.toString() ?? '方式',
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                setModalState(() {
+                  setProviderFields(value);
+                });
               },
-              child: const Text(AppStrings.confirm),
             ),
+            if (instructions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(instructions),
+              ),
+            ],
+
+            if (method == 'balance') ...[
+              const SizedBox(height: 12),
+              DialogNote(
+                '钱包余额　¥ ${balance?.toStringAsFixed(2) ?? "—"}${insufficient ? "　余额不足" : ""}',
+                warning: insufficient,
+              ),
+            ],
+            if (method == 'approval') ...[
+              const SizedBox(height: 16),
+              const FieldTitle('付款金额'),
+              TextFormField(
+                initialValue: amountString,
+                onChanged: (v) => amountString = v,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(suffixText: '元'),
+              ),
+              const SizedBox(height: 12),
+              const FieldTitle('交易号'),
+              TextField(
+                onChanged: (v) => tradeNo = v.trim(),
+                maxLength: 128,
+                decoration: const InputDecoration(
+                  hintText: '请输入交易号',
+                  counterText: '',
+                ),
+              ),
+              const SizedBox(height: 12),
+              const FieldTitle('截图 URL'),
+              TextField(
+                onChanged: (v) => screenshot = v.trim(),
+                maxLength: InputLimits.screenshotUrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  hintText: '请输入付款截图链接',
+                  counterText: '',
+                ),
+              ),
+              const SizedBox(height: 12),
+              const FieldTitle('备注'),
+              TextField(
+                onChanged: (v) => note = v.trim(),
+                maxLength: InputLimits.paymentNote,
+                minLines: 3,
+                maxLines: 5,
+                decoration: const InputDecoration(hintText: '请输入备注信息'),
+              ),
+            ],
+            if (schemaFields.isNotEmpty) const SizedBox(height: 12),
+            ...schemaFields.map((field) {
+              final fieldKey = field['key']?.toString() ?? '';
+              final fieldLabel = field['label']?.toString() ?? fieldKey;
+              final fieldType = field['type']?.toString() ?? 'text';
+              final fieldPlaceholder = field['placeholder']?.toString() ?? '';
+              final isRequired = field['required'] == true;
+              if (fieldType == 'select') {
+                final options = field['options'] is List
+                    ? field['options'] as List
+                    : [];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: DropdownButtonFormField<dynamic>(
+                    value: extraValues[fieldKey],
+                    decoration: InputDecoration(labelText: fieldLabel),
+                    items: options
+                        .map(
+                          (opt) => DropdownMenuItem<dynamic>(
+                            value: opt['value'],
+                            child: Text(
+                              opt['label']?.toString() ??
+                                  opt['value']?.toString() ??
+                                  '',
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => setModalState(() {
+                      extraValues[fieldKey] = value;
+                    }),
+                  ),
+                );
+              }
+              if (fieldType == 'boolean') {
+                final value = extraValues[fieldKey] == true;
+                return SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(fieldLabel),
+                  value: value,
+                  onChanged: (val) => setModalState(() {
+                    extraValues[fieldKey] = val;
+                  }),
+                );
+              }
+
+              final maxLength = schemaFieldLimit(fieldKey);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: TextFormField(
+                  key: ValueKey('$method-$fieldKey'),
+                  initialValue: extraValues[fieldKey]?.toString(),
+                  keyboardType: fieldType == 'number'
+                      ? TextInputType.number
+                      : TextInputType.text,
+                  obscureText: fieldType == 'password',
+                  maxLines: fieldType == 'textarea' ? 3 : 1,
+                  maxLength: maxLength,
+                  decoration: InputDecoration(
+                    labelText: isRequired ? '$fieldLabel *' : fieldLabel,
+                    hintText: fieldPlaceholder,
+                  ),
+                  onChanged: (value) => extraValues[fieldKey] = value,
+                ),
+              );
+            }).toList(),
           ],
         ),
       ),
     );
-
-    for (final controller in fieldControllers.values) {
-      controller.dispose();
-    }
   }
 
   Future<void> _handlePaymentResult(
@@ -1115,87 +1032,15 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
     final extra = result['extra'] is Map<String, dynamic>
         ? result['extra'] as Map<String, dynamic>
         : <String, dynamic>{};
-    final payKind = (extra['pay_kind'] ?? '').toString().toLowerCase();
-    final payUrl =
-        extra['code_url'] ??
-        result['pay_url'] ??
-        result['payUrl'] ??
-        result['url'];
-    final urlScheme = extra['urlscheme'] ?? result['urlscheme'];
-    final instructions = extra['instructions']?.toString();
-
-    // balance/approval 不跳转 payUrl，直接提示结果
     if (method == 'balance' || method == 'approval') {
-      if (instructions != null && instructions.isNotEmpty && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(instructions)));
-      }
-      return;
-    }
-
-    String manualLink = '';
-    if (payKind == 'urlscheme' &&
-        urlScheme != null &&
-        urlScheme.toString().isNotEmpty) {
-      manualLink = urlScheme.toString();
-    } else if (payKind == 'redirect' &&
-        extra['pay_url'] != null &&
-        extra['pay_url'].toString().isNotEmpty) {
-      manualLink = extra['pay_url'].toString();
-    } else if (payUrl != null && payUrl.toString().isNotEmpty) {
-      manualLink = payUrl.toString();
-    }
-
-    if (manualLink.isNotEmpty) {
-      await _showPaymentCopyDialog(context, manualLink);
-      return;
-    }
-
-    if (context.mounted) {
+      final text =
+          extra['instructions'] ??
+          (method == 'balance' ? '已提交余额支付，请核对订单状态' : '已提交付款信息');
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('支付地址为空')));
+      ).showSnackBar(SnackBar(content: Text('$text')));
+      return;
     }
-    return;
-  }
-
-  Future<void> _showPaymentCopyDialog(BuildContext context, String link) async {
-    final text = link.trim();
-    if (text.isEmpty) return;
-    await showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('复制支付链接'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('请复制下方链接，发送到微信/对应App聊天框后点击打开完成支付。'),
-              const SizedBox(height: 12),
-              SelectableText(text),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('关闭'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: text));
-                if (dialogContext.mounted) {
-                  ScaffoldMessenger.of(
-                    dialogContext,
-                  ).showSnackBar(const SnackBar(content: Text('支付链接已复制')));
-                }
-              },
-              child: const Text('复制链接'),
-            ),
-          ],
-        );
-      },
-    );
+    await showProviderPayment(context, result, title: '订单支付');
   }
 }

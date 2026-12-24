@@ -1,4 +1,5 @@
-﻿import 'package:dio/dio.dart';
+import 'package:dio/dio.dart';
+
 import '../../core/constants/api_endpoints.dart';
 import '../../core/network/api_client.dart';
 import '../../core/utils/map_utils.dart';
@@ -11,10 +12,15 @@ class DashboardRepository {
     return _unwrapData(response.data);
   }
 
-  Future<Map<String, dynamic>> listOrders({int? limit, int? offset}) async {
+  Future<Map<String, dynamic>> listOrders({
+    String? status,
+    int? limit,
+    int? offset,
+  }) async {
     final response = await _dio.get(
       ApiEndpoints.orders,
       queryParameters: {
+        if (status != null) 'status': status,
         if (limit != null) 'limit': limit,
         if (offset != null) 'offset': offset,
       },
@@ -39,9 +45,7 @@ class DashboardRepository {
 
   Map<String, dynamic> _unwrapData(dynamic data, {bool wrapList = false}) {
     if (data is List) {
-      return wrapList
-          ? {'items': data.map((e) => ensureMap(e)).toList()}
-          : {};
+      return wrapList ? {'items': data.map((e) => ensureMap(e)).toList()} : {};
     }
     final map = ensureMap(data);
     if (map.containsKey('data')) {

@@ -1,9 +1,15 @@
+import '../../widgets/common/console_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_strings.dart';
+
+import '../../../core/utils/date_formatter.dart';
+import '../../providers/auth_provider.dart';
+import '../../widgets/common/desk.dart';
+import 'package:go_router/go_router.dart';
 import '../../../core/constants/input_limits.dart';
 import '../../providers/ticket_provider.dart';
+import '../../widgets/common/console_header.dart';
+import '../../widgets/common/status_tag.dart';
 
 class TicketDetailPage extends ConsumerStatefulWidget {
   final int id;
@@ -15,24 +21,22 @@ class TicketDetailPage extends ConsumerStatefulWidget {
 
 class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
   final _messageController = TextEditingController();
-  final _messageScrollController = ScrollController();
-  int _lastMessageCount = 0;
+  final _reply = FocusNode();
+  bool _reverse = false;
+  bool _sending = false;
 
   @override
   void initState() {
     super.initState();
     Future.microtask(() async {
       await ref.read(ticketDetailProvider.notifier).fetchDetail(widget.id);
-      if (mounted) {
-        _jumpToBottomInstant();
-      }
     });
   }
 
   @override
   void dispose() {
     _messageController.dispose();
-    _messageScrollController.dispose();
+    _reply.dispose();
     super.dispose();
   }
 
@@ -55,133 +59,260 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
         ref.watch(ticketDetailProvider.select((s) => s.ticket)) ?? {};
     final subject = ticket['subject'] ?? ticket['Subject'] ?? '';
     final status = ticket['status'] ?? ticket['Status'] ?? '';
-    final createdAt = ticket['created_at'] ?? ticket['CreatedAt'] ?? '';
-    final isClosed = status.toString().toLowerCase() == 'closed';
-    final messages = ref.watch(ticketDetailProvider.select((s) => s.messages));
-
-    if (messages.length != _lastMessageCount) {
-      _lastMessageCount = messages.length;
-      _jumpToBottomInstant();
+    final isClosed = status == 'closed';
+    final state = ref.watch(ticketDetailProvider);
+    final user = ref.watch(authProvider).user?.username ?? '您';
+    final cs = Theme.of(context).colorScheme;
+    final history = <({String label, List<Map<String, dynamic>> entries})>[];
+    void stage(String label, [Map<String, dynamic>? message]) {
+      if (history.isEmpty || history.last.label != label)
+        history.add((label: label, entries: []));
+      if (message != null) history.last.entries.add(message);
     }
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Card(
+    for (final (index, message) in state.messages.indexed) {
+      final admin = message['sender_role'] == 'admin';
+      stage(
+        index == 0
+            ? '已建单'
+            : admin
+            ? (index == state.messages.length - 1 && status == 'waiting_user'
+                  ? '待补充'
+                  : '处理中')
+            : '已补充',
+        message,
+      );
+    }
+    if (isClosed) stage('已结单');
+    if (status == 'waiting_admin') stage('待客服回复');
+    if (status == 'waiting_user') stage('待补充');
+    return RefreshIndicator(
+      onRefresh: () => ref
+          .read(ticketDetailProvider.notifier)
+          .fetchDetail(widget.id, showLoading: false),
+      child: DeskList(
+        header: ConsoleHeader('工单号：${widget.id}'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Row(
+                    children: [
+                      ColoredBox(
+                        color: cs.primary.withValues(alpha: .07),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            isClosed ? '已结单' : StatusTag.ticket(status).text,
+                            style: TextStyle(color: cs.primary, fontSize: 12),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Tooltip(
+                          message: '提单人 $user',
+                          child: Text(
+                            user,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (!isClosed) ...[
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(44, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                          ),
+                          onPressed: _reply.requestFocus,
+                          child: const Text(
+                            '回复',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(64, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: _sending
+                              ? null
+                              : () => _closeTicket(context),
+                          child: const Text(
+                            '关闭工单',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(
                         child: Text(
-                          subject,
+                          '$subject',
                           style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       TextButton.icon(
-                        onPressed: status == 'closed'
-                            ? null
-                            : () => _closeTicket(context),
-                        icon: const Icon(Icons.lock_outline),
-                        label: const Text(AppStrings.closeTicket),
+                        onPressed: () => setState(() => _reverse = !_reverse),
+                        icon: const Icon(Icons.swap_vert, size: 16),
+                        label: Text(
+                          _reverse ? '倒序查看' : '正序查看',
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '状态: $status',
-                    style: TextStyle(color: AppColors.gray500),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '创建时间: $createdAt',
-                    style: TextStyle(color: AppColors.gray500),
-                  ),
+                  for (final resource in state.resources)
+                    TextButton(
+                      onPressed: resource['resource_id'] == null
+                          ? null
+                          : () => context.go(
+                              '/console/vps/${resource['resource_id']}',
+                            ),
+                      child: Text('${resource['resource_name'] ?? '关联实例'}'),
+                    ),
+                  const SizedBox(height: 16),
+                  const Divider(),
+                  for (final step in _reverse ? history.reversed : history) ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        DeskIcon('Time', color: cs.primary, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                          step.label,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    for (final message
+                        in _reverse ? step.entries.reversed : step.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 24, top: 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                DeskIcon(
+                                  message['sender_role'] == 'admin'
+                                      ? 'Service'
+                                      : 'User',
+                                  size: 17,
+                                  color: cs.primary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    message['sender_name'] ??
+                                        (message['sender_role'] == 'admin'
+                                            ? '客服'
+                                            : user),
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                ),
+                                Text(
+                                  DateFormatter.formatIso(
+                                    message['created_at']?.toString(),
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            SelectableText(
+                              '${message['content'] ?? message['Content'] ?? ''}',
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (!isClosed) ...[
+                    const SizedBox(height: 18),
+                    const Divider(),
+                    const SizedBox(height: 20),
+                    TextField(
+                      focusNode: _reply,
+                      controller: _messageController,
+                      maxLines: 5,
+                      maxLength: InputLimits.ticketContent,
+                      enabled: !_sending,
+                      decoration: const InputDecoration(
+                        hintText: '补充问题细节，请勿发送密码或密钥',
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ValueListenableBuilder(
+                      valueListenable: _messageController,
+                      builder: (context, value, _) => Row(
+                        children: [
+                          FilledButton(
+                            onPressed: _sending || value.text.trim().isEmpty
+                                ? null
+                                : () => _sendMessage(context),
+                            child: const Text('回复工单'),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '${value.text.runes.length} / ${InputLimits.ticketContent}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-        ),
-        Expanded(
-          child: _MessageList(
-            messages: messages,
-            controller: _messageScrollController,
-          ),
-        ),
-        _buildInputBar(context, isClosed: isClosed),
-      ],
-    );
-  }
-
-  Widget _buildInputBar(BuildContext context, {required bool isClosed}) {
-    final cs = Theme.of(context).colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    return SafeArea(
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: cs.surface.withValues(alpha: isLight ? 0.98 : 0.92),
-          border: Border(
-            top: BorderSide(
-              color: cs.outlineVariant.withValues(alpha: isLight ? 0.45 : 0.28),
-            ),
-          ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _messageController,
-                enabled: !isClosed,
-                maxLength: InputLimits.ticketContent,
-                decoration: InputDecoration(
-                  hintText: isClosed ? '工单已关闭，无法回复' : '输入回复内容',
-                  filled: true,
-                  fillColor: cs.surfaceContainerHighest.withValues(
-                    alpha: isLight ? 0.72 : 0.45,
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: DeskIcon('Book', color: cs.primary),
+                  title: const Text(
+                    '运维指南',
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  hintStyle: TextStyle(color: cs.onSurfaceVariant),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: cs.outlineVariant.withValues(
-                        alpha: isLight ? 0.45 : 0.3,
-                      ),
-                    ),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: cs.outlineVariant.withValues(
-                        alpha: isLight ? 0.45 : 0.3,
-                      ),
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: cs.primary.withValues(alpha: 0.85),
-                    ),
-                  ),
-                  isDense: true,
                 ),
-              ),
+                ListTile(
+                  tileColor: cs.primary.withValues(alpha: .06),
+                  title: const Text('文档中心'),
+                  subtitle: const Text('查看产品文档与使用指南'),
+                  onTap: () => openGuide(context, '/docs/ticket'),
+                  trailing: const Icon(Icons.chevron_right),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            ElevatedButton.icon(
-              onPressed: isClosed ? null : () => _sendMessage(context),
-              icon: const Icon(Icons.send, size: 16),
-              label: const Text(AppStrings.sendMessage),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -205,11 +336,11 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
       }
       return;
     }
+    setState(() => _sending = true);
     try {
       await ref.read(ticketDetailProvider.notifier).addMessage(widget.id, text);
       if (mounted) {
         _messageController.clear();
-        _jumpToBottomInstant();
       }
     } catch (e) {
       if (mounted) {
@@ -217,10 +348,23 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
           context,
         ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
   Future<void> _closeTicket(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ConsoleDialog(
+        title: '关闭工单',
+        cancel: '取消',
+        confirm: '确认关闭',
+        onSubmit: () => Navigator.pop(ctx, true),
+        children: [Text('关闭后无法继续回复该工单。')],
+      ),
+    );
+    if (!mounted || ok != true) return;
     try {
       await ref.read(ticketDetailProvider.notifier).closeTicket(widget.id);
       if (mounted) {
@@ -235,96 +379,5 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
         ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
-  }
-
-  void _jumpToBottomInstant() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (!_messageScrollController.hasClients) return;
-      final target = _messageScrollController.position.maxScrollExtent;
-      _messageScrollController.jumpTo(target);
-
-      // Double-pass to handle late layout updates after rebuild.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (!_messageScrollController.hasClients) return;
-        final target2 = _messageScrollController.position.maxScrollExtent;
-        if ((_messageScrollController.offset - target2).abs() > 1) {
-          _messageScrollController.jumpTo(target2);
-        }
-      });
-    });
-  }
-}
-
-class _MessageList extends StatelessWidget {
-  final List<Map<String, dynamic>> messages;
-  final ScrollController controller;
-  const _MessageList({required this.messages, required this.controller});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView.builder(
-      controller: controller,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: messages.length,
-      itemBuilder: (context, index) {
-        final msg = messages[index];
-        final content = msg['content'] ?? msg['Content'] ?? '';
-        final role = msg['sender_role'] ?? msg['role'] ?? msg['Role'] ?? '';
-        final roleText = role.toString().toLowerCase();
-        final user = roleText == 'admin'
-            ? '管理员'
-            : (msg['sender_name'] ??
-                  msg['user_name'] ??
-                  msg['UserName'] ??
-                  msg['user'] ??
-                  '用户');
-        final time = msg['created_at'] ?? msg['CreatedAt'] ?? '';
-        final isAdmin = roleText == 'admin' || roleText == 'support';
-        final bubbleColor = isAdmin
-            ? AppColors.darkSurface.withValues(alpha: 0.75)
-            : AppColors.primary.withValues(alpha: 0.22);
-        final align = isAdmin
-            ? CrossAxisAlignment.start
-            : CrossAxisAlignment.end;
-        final radius = BorderRadius.only(
-          topLeft: const Radius.circular(14),
-          topRight: const Radius.circular(14),
-          bottomLeft: Radius.circular(isAdmin ? 4 : 14),
-          bottomRight: Radius.circular(isAdmin ? 14 : 4),
-        );
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: align,
-            children: [
-              Text(
-                user.toString(),
-                style: TextStyle(fontSize: 12, color: AppColors.gray500),
-              ),
-              const SizedBox(height: 4),
-              Container(
-                constraints: const BoxConstraints(maxWidth: 520),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: bubbleColor,
-                  borderRadius: radius,
-                ),
-                child: Text(content.toString()),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                time.toString(),
-                style: TextStyle(color: AppColors.gray500, fontSize: 11),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 }

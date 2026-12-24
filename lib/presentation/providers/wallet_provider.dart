@@ -1,9 +1,11 @@
-﻿import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../data/repositories/wallet_repository.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../core/utils/map_utils.dart';
+import '../../data/repositories/wallet_repository.dart';
 
 class WalletState {
   final bool loading;
+  final int totalTransactions;
   final Map<String, dynamic>? wallet;
   final List<Map<String, dynamic>> orders;
   final List<Map<String, dynamic>> transactions;
@@ -11,26 +13,30 @@ class WalletState {
 
   const WalletState({
     this.loading = false,
+    this.totalTransactions = 0,
     this.wallet,
     this.orders = const [],
     this.transactions = const [],
     this.error,
   });
 
-  WalletState copyWith({
-    bool? loading,
-    Map<String, dynamic>? wallet,
-    List<Map<String, dynamic>>? orders,
-    List<Map<String, dynamic>>? transactions,
-    String? error,
-  }) {
-    return WalletState(
-      loading: loading ?? this.loading,
-      wallet: wallet ?? this.wallet,
-      orders: orders ?? this.orders,
-      transactions: transactions ?? this.transactions,
-      error: error,
-    );
+  double? get monthExpense {
+    if (error != null || loading) return null;
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month);
+    var cents = 0;
+    for (final tx in transactions) {
+      final date = DateTime.tryParse('${tx['created_at']}');
+      final amount = double.tryParse('${tx['amount']}');
+      if (date != null &&
+          !date.isBefore(start) &&
+          tx['ref_type'] == 'order' &&
+          amount != null &&
+          amount < 0) {
+        cents += (-amount * 100).round();
+      }
+    }
+    return cents / 100;
   }
 }
 
@@ -38,9 +44,10 @@ final walletRepositoryProvider = Provider<WalletRepository>((ref) {
   return WalletRepository();
 });
 
-final walletProvider = StateNotifierProvider<WalletNotifier, WalletState>((ref) {
-  return WalletNotifier(ref.read(walletRepositoryProvider));
-});
+final walletProvider =
+    StateNotifierProvider.autoDispose<WalletNotifier, WalletState>((ref) {
+      return WalletNotifier(ref.read(walletRepositoryProvider));
+    });
 
 class WalletNotifier extends StateNotifier<WalletState> {
   WalletNotifier(this._repo) : super(const WalletState()) {
@@ -49,41 +56,120 @@ class WalletNotifier extends StateNotifier<WalletState> {
 
   final WalletRepository _repo;
 
-  Future<void> loadWallet() async {
-    state = state.copyWith(loading: true, error: null);
+  // The ledger is newest first. Fetch the current month for the expense
+  // summary, then load older entries only when the user requests them.
+  Future<({List<Map<String, dynamic>> items, int total})> _ledger({
+    int offset = 0,
+  }) async {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month);
+    final rows = <Map<String, dynamic>>[];
+    int total = 0;
+    while (mounted) {
+      final page = await _repo.listWalletTransactions(
+        limit: 100,
+        offset: offset + rows.length,
+      );
+      final items = page['items'] as List? ?? [];
+      if (items.isEmpty) break;
+      rows.addAll(items.map(ensureMap));
+      total = int.tryParse('${page['total']}') ?? offset + rows.length;
+      final last = DateTime.tryParse('${rows.last['created_at']}');
+      if (offset > 0 ||
+          rows.length >= total ||
+          last == null ||
+          last.isBefore(start)) {
+        break;
+      }
+    }
+    return (items: rows, total: total);
+  }
+
+  Future<List<Map<String, dynamic>>> _orders() async {
+    final rows = <Map<String, dynamic>>[];
+    while (mounted) {
+      final page = await _repo.listWalletOrders(
+        limit: 100,
+        offset: rows.length,
+      );
+      final items = page['items'] as List? ?? [];
+      if (items.isEmpty) break;
+      rows.addAll(items.map(ensureMap));
+      if (rows.length >= (int.tryParse('${page['total']}') ?? rows.length)) {
+        break;
+      }
+    }
+    return rows;
+  }
+
+  Future<void> loadOlder() async {
+    if (state.loading) return;
+    final current = state;
+    state = WalletState(
+      loading: true,
+      wallet: current.wallet,
+      orders: current.orders,
+      transactions: current.transactions,
+    );
     try {
-      final wallet = await _repo.getWallet();
-      state = state.copyWith(loading: false, wallet: wallet);
+      final page = await _ledger(offset: current.transactions.length);
+      if (mounted) {
+        state = WalletState(
+          wallet: current.wallet,
+          orders: current.orders,
+          transactions: [...current.transactions, ...page.items],
+          totalTransactions: page.total,
+        );
+      }
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (mounted) {
+        state = WalletState(
+          wallet: current.wallet,
+          orders: current.orders,
+          transactions: current.transactions,
+          totalTransactions: current.totalTransactions,
+          error: e.toString(),
+        );
+      }
     }
   }
 
   Future<void> refresh() async {
-    await loadWallet();
-    await loadOrders();
-    await loadTransactions();
-  }
-
-  Future<void> loadOrders({int limit = 100, int offset = 0}) async {
+    if (!mounted || state.loading) return;
+    state = WalletState(
+      loading: true,
+      wallet: state.wallet,
+      orders: state.orders,
+      transactions: state.transactions,
+    );
+    Map<String, dynamic>? wallet;
+    List<Map<String, dynamic>> orders = [], transactions = [];
+    int total = 0;
+    String? error;
     try {
-      final res = await _repo.listWalletOrders(limit: limit, offset: offset);
-      final items = res['items'];
-      final list = items is List ? items.map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      state = state.copyWith(orders: list);
+      await Future.wait([
+        _repo.getWallet().then((v) {
+          wallet = v;
+        }),
+        _orders().then((v) {
+          orders = v;
+        }),
+        _ledger().then((page) {
+          transactions = page.items;
+          total = page.total;
+        }),
+      ]);
     } catch (e) {
-      state = state.copyWith(error: e.toString(), orders: const []);
+      error = e.toString();
     }
-  }
-
-  Future<void> loadTransactions({int limit = 100, int offset = 0}) async {
-    try {
-      final res = await _repo.listWalletTransactions(limit: limit, offset: offset);
-      final items = res['items'];
-      final list = items is List ? items.map((e) => ensureMap(e)).toList() : <Map<String, dynamic>>[];
-      state = state.copyWith(transactions: list);
-    } catch (e) {
-      state = state.copyWith(error: e.toString(), transactions: const []);
+    if (mounted) {
+      state = WalletState(
+        wallet: wallet ?? state.wallet,
+        orders: orders,
+        transactions: transactions,
+        totalTransactions: total,
+        error: error,
+      );
     }
   }
 

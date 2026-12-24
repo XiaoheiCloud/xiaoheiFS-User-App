@@ -1,19 +1,22 @@
-﻿import 'package:flutter/material.dart';
+import '../../widgets/common/console_dialog.dart';
+import '../../widgets/common/desk.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/date_formatter.dart';
-import '../../../core/utils/money_formatter.dart';
 import '../../providers/order_provider.dart';
 import '../../providers/refresh_provider.dart';
+import '../../widgets/common/console_header.dart';
+import '../../widgets/common/console_record.dart';
 import '../../widgets/common/pagination_bar.dart';
-import '../../widgets/common/empty_state.dart';
 import '../../widgets/common/status_tag.dart';
 
 /// 订单列表页面
 class OrdersListPage extends ConsumerStatefulWidget {
-  const OrdersListPage({super.key});
+  final String initialStatus;
+  const OrdersListPage({super.key, this.initialStatus = ''});
 
   @override
   ConsumerState<OrdersListPage> createState() => _OrdersListPageState();
@@ -21,6 +24,21 @@ class OrdersListPage extends ConsumerStatefulWidget {
 
 class _OrdersListPageState extends ConsumerState<OrdersListPage> {
   ProviderSubscription<RefreshEvent?>? _refreshSub;
+  static const _tabs = {
+    '': '全部订单',
+    'pending_payment': '待支付',
+    'pending_review': '待审核',
+    'provisioning': '开通中',
+    'active': '已完成',
+    'rejected': '已驳回',
+    'canceled': '已取消',
+    'failed': '失败',
+    'approved': '已通过',
+    'draft': '草稿',
+  };
+  late String _status = _tabs.containsKey(widget.initialStatus)
+      ? widget.initialStatus
+      : '';
   int _page = 1;
   int _pageSize = 10;
 
@@ -28,7 +46,10 @@ class _OrdersListPageState extends ConsumerState<OrdersListPage> {
   void initState() {
     super.initState();
     Future.microtask(() => _fetch());
-    _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (_, next) {
+    _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (
+      _,
+      next,
+    ) {
       if (next?.route == '/console/orders') {
         _fetch(force: true);
       }
@@ -42,157 +63,188 @@ class _OrdersListPageState extends ConsumerState<OrdersListPage> {
   }
 
   Future<void> _fetch({bool force = false}) async {
-    await ref.read(orderListProvider.notifier).fetchOrders(
+    await ref
+        .read(orderListProvider.notifier)
+        .fetchOrders(
+          status: _status.isEmpty ? null : _status,
           limit: _pageSize,
           offset: (_page - 1) * _pageSize,
           force: force,
-          silent: force,
+          silent: false,
         );
+  }
+
+  bool _canceling = false;
+
+  Future<void> _cancel(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ConsoleDialog(
+        title: '撤销订单',
+        cancel: '取消',
+        confirm: '确认撤销',
+        onSubmit: () => Navigator.pop(ctx, true),
+        children: [Text('订单 #$id 撤销后无法继续支付。')],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() => _canceling = true);
+    try {
+      await ref.read(orderRepositoryProvider).cancelOrder(id);
+      if (!mounted) return;
+      ref.invalidate(orderListProvider);
+      setState(() => _page = 1);
+      await _fetch(force: true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('撤销失败，$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _canceling = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final orderListState = ref.watch(orderListProvider);
-
+    final state = ref.watch(orderListProvider);
     return Scaffold(
-      body: orderListState.loading && orderListState.items.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : orderListState.error != null && orderListState.items.isEmpty
-              ? RefreshIndicator(
-                  onRefresh: () => _fetch(force: true),
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(24),
-                    children: [
-                      Text(
-                        '加载订单失败：${orderListState.error}',
-                        style: const TextStyle(color: AppColors.danger),
+      body: RefreshIndicator(
+        onRefresh: () => _fetch(force: true),
+        child: DeskList(
+          header: const ConsoleHeader('订单管理'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ConsoleTabs(
+                            tabs: _tabs,
+                            selected: _status,
+                            onSelect: (v) {
+                              if (_status == v) return;
+                              setState(() {
+                                _status = v;
+                                _page = 1;
+                              });
+                              _fetch(force: true);
+                            },
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '刷新订单',
+                          onPressed: state.loading
+                              ? null
+                              : () => _fetch(force: true),
+                          icon: const DeskIcon('Refresh', size: 16),
+                        ),
+                      ],
+                    ),
+                    const Divider(),
+                    const SizedBox(height: 22),
+                    if (state.loading)
+                      const LinearProgressIndicator()
+                    else if (state.error != null)
+                      TextButton(
+                        onPressed: () => _fetch(force: true),
+                        child: const Text('订单加载失败，重试'),
+                      )
+                    else if (state.items.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 64),
+                        child: Text('没有该状态的订单'),
+                      )
+                    else ...[
+                      for (final order in state.items) _order(order),
+                      PaginationBar(
+                        currentPage: _page,
+                        pageSize: _pageSize,
+                        totalItems: state.total,
+                        onPageChanged: (p) {
+                          setState(() => _page = p);
+                          _fetch();
+                        },
+                        onPageSizeChanged: (v) {
+                          setState(() {
+                            _page = 1;
+                            _pageSize = v;
+                          });
+                          _fetch(force: true);
+                        },
                       ),
                     ],
-                  ),
-                )
-          : orderListState.items.isEmpty
-              ? RefreshIndicator(
-                  onRefresh: () => _fetch(force: true),
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(24),
-                    children: const [
-                      EmptyState(
-                        message: AppStrings.noOrders,
-                        icon: Icons.receipt_long_outlined,
-                      ),
-                    ],
-                  ),
-                )
-              : _buildOrderList(
-                  context,
-                  ref,
-                  orderListState.items,
-                  orderListState.total,
-                  isRefreshing: orderListState.loading,
+                  ],
                 ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _buildOrderList(
-    BuildContext context,
-    WidgetRef ref,
-    List<Map<String, dynamic>> orders,
-    int total,
-    {bool isRefreshing = false}
-  ) {
-    return Column(
-      children: [
-        if (isRefreshing) const LinearProgressIndicator(minHeight: 2),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => _fetch(force: true),
-            child: ListView.builder(
-              padding: const EdgeInsets.all(24),
-              itemCount: orders.length,
-              itemBuilder: (context, index) {
-                final order = orders[index];
-                final id = order['id'] ?? order['ID'];
-                final orderNo = order['order_no'] ?? order['orderNo'] ?? '';
-                final status = order['status'] ?? order['Status'] ?? '';
-                final totalAmount = order['total_amount'] ?? order['totalAmount'] ?? 0;
-                final createdAt = order['created_at'] ?? order['CreatedAt'];
-                final totalValue = totalAmount is num
-                    ? totalAmount.toDouble()
-                    : double.tryParse(totalAmount.toString()) ?? 0;
-                final amountColor = totalValue < 0 ? AppColors.success : AppColors.primary;
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 16),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.all(16),
-                    title: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '$orderNo',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        StatusTag.order('$status'),
-                      ],
-                    ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 8),
-                        Text(
-                          MoneyFormatter.format(totalValue),
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: amountColor,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          DateFormatter.formatIso(createdAt),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.gray500,
-                          ),
-                        ),
-                      ],
-                    ),
-                    onTap: () {
-                      if (id != null) {
-                        context.go('/console/orders/$id');
-                      }
-                    },
-                  ),
-                );
-              },
+  Widget _order(Map<String, dynamic> order) {
+    final id = int.tryParse('${order['id'] ?? order['ID']}');
+    final no = '${order['order_no'] ?? order['orderNo'] ?? ''}';
+    final status = '${order['status'] ?? order['Status'] ?? ''}';
+    final amount = double.tryParse(
+      '${order['total_amount'] ?? order['totalAmount']}',
+    );
+    final kind = const {
+      'ORD': '新购',
+      'UPG': '变配',
+      'REN': '续费',
+      'EMR': '紧急续费',
+      'REF': '退款',
+    }[no.split('-').first];
+    void open() {
+      if (id != null) context.go('/console/orders/$id');
+    }
+
+    return ConsoleRecord(
+      open: open,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('#${id ?? '—'}'),
+          if (no.isNotEmpty)
+            Text(
+              no,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 12,
+                fontWeight: FontWeight.normal,
+              ),
             ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-          child: PaginationBar(
-            currentPage: _page,
-            pageSize: _pageSize,
-            totalItems: total,
-            onPageChanged: (page) async {
-              setState(() => _page = page);
-              await _fetch();
-            },
-            onPageSizeChanged: (size) async {
-              setState(() {
-                _pageSize = size;
-                _page = 1;
-              });
-              await _fetch(force: true);
-            },
-          ),
-        ),
-      ],
+        ],
+      ),
+      trailing: Text('云服务器${kind ?? ''}'),
+      detail: Text(
+        amount == null ? '—' : '¥${amount.toStringAsFixed(2)}',
+        style: const TextStyle(color: AppColors.warning, fontSize: 15),
+      ),
+      extra: StatusTag.order(status),
+      time: DateFormatter.formatIso(
+        (order['created_at'] ?? order['CreatedAt'])?.toString(),
+      ),
+      actions: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          RecordAction(status == 'pending_payment' ? '去支付' : '查看详情', open),
+          if (id != null &&
+              ['pending_payment', 'pending_review'].contains(status)) ...[
+            const SizedBox(width: 12),
+            RecordAction('撤销', _canceling ? null : () => _cancel(id)),
+          ],
+        ],
+      ),
     );
   }
 }

@@ -1,17 +1,29 @@
+import '../../widgets/common/console_header.dart';
+import '../../widgets/common/desk.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../core/constants/app_strings.dart';
-import '../../../core/constants/input_limits.dart';
+
+import 'create_ticket_dialog.dart';
+
+import '../../../core/utils/console_filters.dart';
+import '../../../core/utils/date_formatter.dart';
+import '../../providers/refresh_provider.dart';
 import '../../providers/ticket_provider.dart';
 import '../../providers/vps_provider.dart';
-import '../../providers/refresh_provider.dart';
-import '../../widgets/common/empty_state.dart';
+import '../../widgets/common/console_record.dart';
 import '../../widgets/common/pagination_bar.dart';
+import '../../widgets/common/status_tag.dart';
 
 /// 工单列表页面
 class TicketsListPage extends ConsumerStatefulWidget {
-  const TicketsListPage({super.key});
+  final String initialStatus;
+  final bool create;
+  const TicketsListPage({
+    super.key,
+    this.initialStatus = '',
+    this.create = false,
+  });
 
   @override
   ConsumerState<TicketsListPage> createState() => _TicketsListPageState();
@@ -19,346 +31,424 @@ class TicketsListPage extends ConsumerStatefulWidget {
 
 class _TicketsListPageState extends ConsumerState<TicketsListPage> {
   ProviderSubscription<RefreshEvent?>? _refreshSub;
+  static const _tabs = {
+    '': '全部工单',
+    'open': '已提交',
+    'active': '未结工单',
+    'waiting_user': '待我回复',
+    'waiting_admin': '待客服回复',
+    'closed': '已关闭',
+  };
+  late String _status = _tabs.containsKey(widget.initialStatus)
+      ? widget.initialStatus
+      : '';
   int _page = 1;
   int _pageSize = 10;
-  static const double _paginationBarHeight = 72;
-  static const double _paginationBarBottomPadding = 20;
-  static const double _paginationFabOffset =
-      _paginationBarHeight + _paginationBarBottomPadding + 12; // height + 12px
-
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => _fetch());
+    if (widget.create) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showCreateTicketDialog(context, ref);
+      });
+    }
+    Future.microtask(() {
+      if (mounted) {
+        _fetch();
+        ref.read(vpsListProvider.notifier).fetch();
+      }
+    });
     _refreshSub = ref.listenManual<RefreshEvent?>(pageRefreshProvider, (
       _,
       next,
     ) {
       if (next?.route == '/console/tickets') {
-        _fetch(force: true);
+        _fetch();
       }
     });
   }
 
   @override
   void dispose() {
+    _keyword.dispose();
     _refreshSub?.close();
     super.dispose();
   }
 
-  Future<void> _fetch({bool force = false}) async {
-    await ref
-        .read(ticketListProvider.notifier)
-        .fetchTickets(
-          limit: _pageSize,
-          offset: (_page - 1) * _pageSize,
-          force: force,
-        );
+  final _keyword = TextEditingController();
+  bool _expanded = false;
+  DateTimeRange? _dates;
+  int _days = 0;
+
+  Future<void> _fetch() => ref.read(ticketListProvider.notifier).refresh();
+
+  void _reset() {
+    _keyword.clear();
+    setState(() {
+      _days = 0;
+      _dates = null;
+      _status = '';
+      _page = 1;
+    });
+  }
+
+  String _state(Map<String, dynamic> t) =>
+      (t['status'] ?? t['Status'] ?? '').toString();
+  String _resources(Map<String, dynamic> t) {
+    final list = t['resources'];
+    if (list is List && list.isNotEmpty) {
+      return list.map((r) => r['resource_name'] ?? r['resource_id']).join('、');
+    }
+    return (t['resource_count'] ?? 0) == 0 ? '—' : "${t['resource_count']} 个实例";
+  }
+
+  bool _match(Map<String, dynamic> t) {
+    if (_status == 'active'
+        ? !isActiveTicket(t)
+        : _status.isNotEmpty && _state(t) != _status) {
+      return false;
+    }
+    final date = DateTime.tryParse(
+      '${t['created_at'] ?? t['CreatedAt']}',
+    )?.toLocal();
+    if (_dates case final d?) {
+      if (date == null ||
+          date.isBefore(d.start) ||
+          DateUtils.dateOnly(date).isAfter(d.end)) {
+        return false;
+      }
+    }
+    final query = _keyword.text.trim().toLowerCase();
+    return query.isEmpty ||
+        "#${t['id'] ?? t['ID']} ${t['subject'] ?? t['Subject']} ${_resources(t)}"
+            .toLowerCase()
+            .contains(query);
+  }
+
+  Future<void> _selectDates() async {
+    final dates = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now(),
+      initialDateRange: _dates,
+    );
+    if (mounted && dates != null) {
+      setState(() {
+        _dates = dates;
+        _page = 1;
+        _days = -1;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final ticketListState = ref.watch(ticketListProvider);
+    final state = ref.watch(ticketListProvider);
+    final filtered = state.items.where(_match).toList();
+    final page = filtered.isEmpty
+        ? 1
+        : _page.clamp(1, (filtered.length / _pageSize).ceil());
+    final visible = filtered
+        .skip((page - 1) * _pageSize)
+        .take(_pageSize)
+        .toList();
+    if (!state.loading && state.error == null) {
+      ref
+          .read(ticketListProvider.notifier)
+          .loadResources(_keyword.text.trim().isEmpty ? visible : state.items);
+    }
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      body: ticketListState.loading && ticketListState.items.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : ticketListState.items.isEmpty
-          ? RefreshIndicator(
-              onRefresh: () => _fetch(force: true),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(24),
-                children: const [
-                  EmptyState(
-                    message: AppStrings.noTickets,
-                    icon: Icons.support_agent_outlined,
-                  ),
+      body: RefreshIndicator(
+        onRefresh: _fetch,
+        child: DeskList(
+          header: const ConsoleHeader('我的工单'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12),
+          children: [
+            Card(
+              child: Row(
+                children: [
+                  for (final entry in _tabs.entries.where(
+                    (e) => e.key != 'active',
+                  ))
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() {
+                          _status = entry.key;
+                          _page = 1;
+                        }),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                width: 2,
+                                color: entry.key == _status
+                                    ? colors.primary
+                                    : Colors.transparent,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Text(
+                                state.loading || state.error != null
+                                    ? '—'
+                                    : state.items
+                                          .where(
+                                            (t) =>
+                                                entry.key.isEmpty ||
+                                                entry.key == _state(t),
+                                          )
+                                          .length
+                                          .toString(),
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w600,
+                                  color: entry.key == _status
+                                      ? colors.primary
+                                      : null,
+                                ),
+                              ),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  entry.value,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: entry.key == _status
+                                        ? colors.primary
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
-            )
-          : _buildTicketList(
-              context,
-              ref,
-              ticketListState.items,
-              ticketListState.total,
             ),
-      floatingActionButton: Padding(
-        padding: const EdgeInsets.only(bottom: _paginationFabOffset, right: 8),
-        child: FloatingActionButton(
-          onPressed: () => _showCreateTicketDialog(context, ref),
-          child: const Icon(Icons.add),
-        ),
-      ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
-      floatingActionButtonAnimator: FloatingActionButtonAnimator.scaling,
-    );
-  }
-
-  Widget _buildTicketList(
-    BuildContext context,
-    WidgetRef ref,
-    List<Map<String, dynamic>> tickets,
-    int total,
-  ) {
-    return Column(
-      children: [
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => _fetch(force: true),
-            child: ListView.builder(
-              padding: const EdgeInsets.all(24),
-              itemCount: tickets.length,
-              itemBuilder: (context, index) {
-                final ticket = tickets[index];
-                final id = ticket['id'] ?? ticket['ID'];
-                final subject = ticket['subject'] ?? ticket['Subject'] ?? '';
-                final createdAt =
-                    ticket['created_at'] ?? ticket['CreatedAt'] ?? '';
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 16),
-                  child: ListTile(
-                    title: Text('$subject'),
-                    subtitle: Text('$createdAt'),
-                    trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                    onTap: () {
-                      if (id != null) {
-                        context.go('/console/tickets/$id');
-                      }
-                    },
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-          child: PaginationBar(
-            currentPage: _page,
-            pageSize: _pageSize,
-            totalItems: total,
-            onPageChanged: (page) async {
-              setState(() => _page = page);
-              await _fetch();
-            },
-            onPageSizeChanged: (size) async {
-              setState(() {
-                _pageSize = size;
-                _page = 1;
-              });
-              await _fetch(force: true);
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  void _showCreateTicketDialog(BuildContext context, WidgetRef ref) {
-    final subjectController = TextEditingController();
-    final contentController = TextEditingController();
-    final vpsList = ref.read(vpsListProvider).items;
-    final selectedIds = <int>{};
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: const Text(AppStrings.createTicket),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: subjectController,
-                  maxLength: InputLimits.ticketSubject,
-                  decoration: const InputDecoration(
-                    labelText: AppStrings.ticketTitle,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: contentController,
-                  decoration: const InputDecoration(
-                    labelText: AppStrings.ticketContent,
-                  ),
-                  maxLength: InputLimits.ticketContent,
-                  maxLines: 4,
-                ),
-                const SizedBox(height: 16),
-                if (vpsList.isNotEmpty) ...[
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '关联实例',
-                      style: Theme.of(context).textTheme.bodyMedium,
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(15),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _keyword,
+                      onChanged: (_) => setState(() => _page = 1),
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search, size: 20),
+                        hintText: '工单号、标题或关联实例',
+                        hintStyle: TextStyle(fontSize: 14),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  _MultiSelectChips(
-                    items: vpsList,
-                    selectedIds: selectedIds,
-                    onChanged: (ids) {
-                      setState(() {
-                        selectedIds
-                          ..clear()
-                          ..addAll(ids);
-                      });
-                    },
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text(AppStrings.cancel),
-            ),
-            TextButton(
-              onPressed: () async {
-                final subject = subjectController.text.trim();
-                final content = contentController.text.trim();
-                if (subject.isEmpty || content.isEmpty) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('请填写完整内容')));
-                  return;
-                }
-                if (runeLength(subject) > InputLimits.ticketSubject) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('工单标题长度不能超过 240 个字符')));
-                  return;
-                }
-                if (runeLength(content) > InputLimits.ticketContent) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('工单内容长度不能超过 10000 个字符')));
-                  return;
-                }
-                try {
-                  final resources = selectedIds
-                      .map(
-                        (id) {
-                          final rawName =
-                              vpsList
-                                  .firstWhere(
-                                    (item) => (item['id'] ?? item['ID']) == id,
-                                    orElse: () => {},
-                                  )['name']
-                                  ?.toString() ??
-                              'VPS-$id';
-                          final resourceName = runeLength(rawName) > InputLimits.resourceName
-                              ? String.fromCharCodes(rawName.runes.take(InputLimits.resourceName))
-                              : rawName;
-                          return {
-                          'resource_type': 'vps',
-                          'resource_id': id,
-                          'resource_name': resourceName,
-                        };
-                        },
+                    const SizedBox(height: 9),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.standard,
+                            ),
+                            onPressed: () =>
+                                _showCreateTicketDialog(context, ref),
+                            icon: const Icon(Icons.add, size: 17),
+                            label: const Text('提交工单'),
+                          ),
+                        ),
+                        const SizedBox(width: 9),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.standard,
+                            foregroundColor: _dates == null && _status.isEmpty
+                                ? colors.onSurfaceVariant
+                                : colors.primary,
+                          ),
+                          onPressed: () =>
+                              setState(() => _expanded = !_expanded),
+                          icon: const Icon(Icons.filter_alt_outlined, size: 17),
+                          label: Text(_expanded ? '收起' : '筛选'),
+                        ),
+                      ],
+                    ),
+                    if (_expanded) ...[
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final n in [1, 7, 30, 0])
+                            ChoiceChip(
+                              showCheckmark: false,
+                              label: Text(
+                                n == 1
+                                    ? '今天'
+                                    : n == 0
+                                    ? '全部'
+                                    : '近 $n 天',
+                              ),
+                              selected: _days == n,
+                              onSelected: (_) {
+                                final today = DateUtils.dateOnly(
+                                  DateTime.now(),
+                                );
+                                setState(() {
+                                  _days = n;
+                                  _page = 1;
+                                  _dates = n == 0
+                                      ? null
+                                      : DateTimeRange(
+                                          start: DateUtils.addDaysToDate(
+                                            today,
+                                            1 - n,
+                                          ),
+                                          end: today,
+                                        );
+                                });
+                              },
+                            ),
+                        ],
+                      ),
+                      OutlinedButton(
+                        onPressed: _selectDates,
+                        child: Text(
+                          _dates == null
+                              ? '选择起止日期'
+                              : '${DateFormatter.format(_dates!.start, DateFormatter.formatDate)} 至 ${DateFormatter.format(_dates!.end, DateFormatter.formatDate)}',
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              value: _status,
+                              items: [
+                                for (final e in _tabs.entries)
+                                  DropdownMenuItem(
+                                    value: e.key,
+                                    child: Text(e.value),
+                                  ),
+                              ],
+                              onChanged: (value) => setState(() {
+                                _status = value ?? '';
+                                _page = 1;
+                              }),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _reset,
+                            child: const Text('重置'),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    if (state.loading)
+                      const LinearProgressIndicator()
+                    else if (state.error != null)
+                      TextButton(
+                        onPressed: _fetch,
+                        child: const Text('获取工单失败，重试'),
                       )
-                      .toList();
-                  await ref
-                      .read(ticketListProvider.notifier)
-                      .createTicket(
-                        subject: subject,
-                        content: content,
-                        resources: resources,
-                      );
-                  if (context.mounted) {
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('工单创建成功')));
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(e.toString())));
-                  }
-                }
-              },
-              child: const Text(AppStrings.submit),
+                    else if (filtered.isEmpty)
+                      TextButton(
+                        onPressed: _reset,
+                        child: const Text('没有匹配的工单　清空筛选'),
+                      )
+                    else
+                      for (final t in visible) _record(t),
+                    Row(
+                      children: [
+                        Text(
+                          '共 ${filtered.length} 条记录',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '刷新',
+                          onPressed: state.loading ? null : _fetch,
+                          icon: const Icon(Icons.refresh, size: 18),
+                        ),
+                      ],
+                    ),
+                    PaginationBar(
+                      currentPage: page,
+                      pageSize: _pageSize,
+                      totalItems: filtered.length,
+                      onPageChanged: (n) => setState(() => _page = n),
+                      onPageSizeChanged: (v) => setState(() {
+                        _pageSize = v;
+                        _page = 1;
+                      }),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
       ),
     );
   }
-}
 
-class _MultiSelectChips extends StatefulWidget {
-  final List<Map<String, dynamic>> items;
-  final Set<int> selectedIds;
-  final ValueChanged<Set<int>> onChanged;
-
-  const _MultiSelectChips({
-    required this.items,
-    required this.selectedIds,
-    required this.onChanged,
-  });
-
-  @override
-  State<_MultiSelectChips> createState() => _MultiSelectChipsState();
-}
-
-class _MultiSelectChipsState extends State<_MultiSelectChips> {
-  String _keyword = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final items = widget.items.where((item) {
-      if (_keyword.isEmpty) return true;
-      final name = item['name'] ?? item['Name'] ?? '';
-      final region = item['region'] ?? item['Region'] ?? '';
-      final text =
-          '${name.toString().toLowerCase()} ${region.toString().toLowerCase()}';
-      return text.contains(_keyword.toLowerCase());
-    }).toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TextField(
-          decoration: const InputDecoration(
-            labelText: '搜索实例',
-            prefixIcon: Icon(Icons.search),
-          ),
-          onChanged: (value) => setState(() => _keyword = value.trim()),
+  Widget _record(Map<String, dynamic> t) {
+    final id = t['id'] ?? t['ID'];
+    void open() => context.go('/console/tickets/$id');
+    final time =
+        t['updated_at'] ?? t['UpdatedAt'] ?? t['created_at'] ?? t['CreatedAt'];
+    return ConsoleRecord(
+      open: open,
+      title: Text(
+        '${t['subject'] ?? t['Subject'] ?? ''}',
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onSurface,
+          fontSize: 15,
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: items.map((vps) {
-            final id = vps['id'] ?? vps['ID'];
-            final name = vps['name'] ?? vps['Name'] ?? 'VPS';
-            final region = vps['region'] ?? vps['Region'];
-            final label = region == null || region.toString().isEmpty
-                ? name.toString()
-                : '${name.toString()} · ${region.toString()}';
-            final selected = id != null && widget.selectedIds.contains(id);
-            return FilterChip(
-              label: Text(label),
-              selected: selected,
-              onSelected: id == null
-                  ? null
-                  : (val) {
-                      final next = Set<int>.from(widget.selectedIds);
-                      if (val) {
-                        next.add(id as int);
-                      } else {
-                        next.remove(id as int);
-                      }
-                      widget.onChanged(next);
-                    },
-            );
-          }).toList(),
-        ),
-      ],
+      ),
+      trailing: StatusTag.ticket(_state(t)),
+      detail: Text('#$id'),
+      extra: Text(_resources(t), maxLines: 2, overflow: TextOverflow.ellipsis),
+      time:
+          '更新于 ${DateFormatter.formatIso(time?.toString(), 'yyyy-MM-dd HH:mm')}',
+      actions: RecordAction('查看详情', open),
     );
+  }
+
+  Future<void> _showCreateTicketDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final params = GoRouterState.of(context).uri.queryParameters;
+    final id = await showDialog<int>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreateTicketDialog(
+        initialInstance: int.tryParse(params['vps'] ?? ''),
+      ),
+    );
+    if (!context.mounted) return;
+    if (id != null && id > 0) {
+      context.go('/console/tickets/$id');
+      return;
+    }
+    if (widget.create) {
+      context.go('/console/tickets');
+      return;
+    }
+    if (id != null) {
+      _reset();
+      _fetch();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('工单已提交')));
+    }
   }
 }

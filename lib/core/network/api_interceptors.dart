@@ -1,4 +1,4 @@
-﻿import 'package:dio/dio.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../constants/api_endpoints.dart';
 import '../navigation/app_navigator.dart';
@@ -6,6 +6,8 @@ import '../storage/storage_service.dart';
 import 'api_client.dart';
 
 class AuthInterceptor extends Interceptor {
+  AuthInterceptor({this.onSessionExpired});
+  final VoidCallback? onSessionExpired;
   final StorageService _storage = StorageService.instance;
   static Future<String?>? _refreshing;
   static bool _unauthorizedHandled = false;
@@ -29,63 +31,91 @@ class AuthInterceptor extends Interceptor {
   }
 
   @override
-  void onError(
-    DioException err,
-    ErrorInterceptorHandler handler,
-  ) async {
-    if (err.response?.statusCode == 401 && err.requestOptions.extra['retried'] != true) {
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (err.response?.statusCode == 401 &&
+        err.requestOptions.extra['retried'] != true) {
       if (_unauthorizedHandled) {
         handler.next(err);
         return;
       }
       final path = err.requestOptions.path;
       final isAuthEndpoint =
-          path.contains(ApiEndpoints.authLogin) || path.contains(ApiEndpoints.authRefresh);
+          path.contains(ApiEndpoints.authLogin) ||
+          path.contains(ApiEndpoints.authRefresh);
 
-      if (!isAuthEndpoint) {
-        final refreshToken = _storage.getRefreshToken();
-        if (refreshToken != null && refreshToken.isNotEmpty) {
-          try {
-            _refreshing ??= _refreshToken(refreshToken);
-            final newToken = await _refreshing;
-            _refreshing = null;
-
-            if (newToken != null && newToken.isNotEmpty) {
-              _unauthorizedHandled = false;
-              final options = err.requestOptions;
-              options.headers['Authorization'] = 'Bearer $newToken';
-              options.extra['retried'] = true;
-              try {
-                final response = await ApiClient.instance.dio.fetch(options);
-                handler.resolve(response);
-                return;
-              } catch (_) {}
+      if (isAuthEndpoint ||
+          err.requestOptions.headers['Authorization'] == null ||
+          err.requestOptions.headers['Authorization'] !=
+              'Bearer ${_storage.getAccessToken()}') {
+        handler.next(err);
+        return;
+      }
+      final refreshToken = _storage.getRefreshToken();
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        final operation = _refreshing ??= _refreshToken(refreshToken);
+        try {
+          final newToken = await operation;
+          if (newToken != null &&
+              _storage.getAccessToken() == newToken &&
+              err.requestOptions.baseUrl ==
+                  ApiClient.instance.dio.options.baseUrl) {
+            final options = err.requestOptions;
+            options.headers['Authorization'] = 'Bearer $newToken';
+            options.extra['retried'] = true;
+            try {
+              handler.resolve(await ApiClient.instance.dio.fetch(options));
+            } on DioException catch (e) {
+              handler.next(e);
             }
-          } finally {
-            _refreshing = null;
+          } else {
+            handler.next(err);
           }
+          return;
+        } on _RejectedRefresh {
+          if (_storage.getRefreshToken() != refreshToken) {
+            handler.next(err);
+            return;
+          }
+        } finally {
+          if (identical(_refreshing, operation)) _refreshing = null;
         }
       }
-
+      if (_unauthorizedHandled ||
+          err.requestOptions.headers['Authorization'] !=
+              'Bearer ${_storage.getAccessToken()}') {
+        handler.next(err);
+        return;
+      }
       _unauthorizedHandled = true;
       await _storage.clearAuthData();
       AppNavigator.showSnackBar('鉴权失败，请重新登录');
-      AppNavigator.goToLogin();
+      onSessionExpired?.call();
     }
 
     handler.next(err);
   }
 
   Future<String?> _refreshToken(String refreshToken) async {
+    final baseUrl = ApiClient.instance.dio.options.baseUrl;
     try {
-      final baseUrl = ApiClient.instance.dio.options.baseUrl;
-      final dio = Dio(BaseOptions(baseUrl: baseUrl));
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: baseUrl,
+          connectTimeout: const Duration(seconds: 15),
+          receiveTimeout: const Duration(seconds: 15),
+        ),
+      );
       final response = await dio.post(
         ApiEndpoints.authRefresh,
         data: {'refresh_token': refreshToken},
       );
       final data = response.data is Map ? response.data as Map : {};
-      final access = data['access_token'] ?? data['accessToken'] ?? data['token'];
+      if (_storage.getRefreshToken() != refreshToken ||
+          ApiClient.instance.dio.options.baseUrl != baseUrl) {
+        return null;
+      }
+      final access =
+          data['access_token'] ?? data['accessToken'] ?? data['token'];
       final newRefresh = data['refresh_token'] ?? data['refreshToken'];
       if (access is String && access.isNotEmpty) {
         await _storage.setAccessToken(access);
@@ -94,25 +124,34 @@ class AuthInterceptor extends Interceptor {
         }
         return access;
       }
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (e.response?.statusCode == 401 &&
+          data is Map &&
+          data['error'] == 'invalid refresh token' &&
+          ApiClient.instance.dio.options.baseUrl == baseUrl) {
+        throw _RejectedRefresh();
+      }
     } catch (_) {}
     return null;
   }
 }
 
+class _RejectedRefresh implements Exception {}
+
 class ErrorInterceptor extends Interceptor {
   static bool _realnameDialogOpen = false;
 
   @override
-  void onError(
-    DioException err,
-    ErrorInterceptorHandler handler,
-  ) {
+  void onError(DioException err, ErrorInterceptorHandler handler) {
     final status = err.response?.statusCode;
     final data = err.response?.data;
     final message = _extractMessage(data) ?? err.message ?? 'Request failed';
     final url = err.requestOptions.path;
 
-    if (status == 403 && url.startsWith('/v1') && message.toLowerCase().contains('real name required')) {
+    if (status == 403 &&
+        url.startsWith('/v1') &&
+        message.toLowerCase().contains('real name required')) {
       if (!_realnameDialogOpen) {
         _realnameDialogOpen = true;
         AppNavigator.showConfirmDialog(
@@ -137,13 +176,15 @@ class ErrorInterceptor extends Interceptor {
       AppNavigator.showSnackBar(message, backgroundColor: Colors.red);
     }
 
-    handler.next(DioException(
-      requestOptions: err.requestOptions,
-      response: err.response,
-      type: err.type,
-      error: message,
-      message: message,
-    ));
+    handler.next(
+      DioException(
+        requestOptions: err.requestOptions,
+        response: err.response,
+        type: err.type,
+        error: message,
+        message: message,
+      ),
+    );
   }
 
   String? _extractMessage(dynamic data) {
@@ -159,16 +200,10 @@ class RetryInterceptor extends Interceptor {
   final Dio dio;
   int retryCount = 0;
 
-  RetryInterceptor({
-    required this.dio,
-    this.maxRetries = 3,
-  });
+  RetryInterceptor({required this.dio, this.maxRetries = 3});
 
   @override
-  void onError(
-    DioException err,
-    ErrorInterceptorHandler handler,
-  ) async {
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
     if (_shouldRetry(err)) {
       if (retryCount < maxRetries) {
         retryCount++;

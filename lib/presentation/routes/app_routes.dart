@@ -1,39 +1,41 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:opensource_userapp/presentation/pages/buy/buy_vps_page.dart';
+import 'package:opensource_userapp/presentation/pages/orders/order_detail_page.dart';
+
 import '../../core/constants/app_strings.dart';
+import '../../core/navigation/app_navigator.dart';
+import '../pages/api_keys/api_keys_page.dart';
 import '../pages/auth/forgot_password_page.dart';
 import '../pages/auth/login_page.dart';
 import '../pages/auth/register_page.dart';
-import '../pages/home/main_layout.dart';
-import '../pages/dashboard/dashboard_page.dart';
-import '../pages/vps/vps_list_page.dart';
-import '../pages/vps/vps_detail_page.dart';
-import '../pages/orders/orders_list_page.dart';
-import 'package:opensource_userapp/presentation/pages/orders/order_detail_page.dart';
-import '../pages/cart/cart_page.dart';
-import 'package:opensource_userapp/presentation/pages/buy/buy_vps_page.dart';
 import '../pages/billing/billing_page.dart';
-import '../pages/tickets/tickets_list_page.dart';
-import '../pages/tickets/ticket_detail_page.dart';
-import '../pages/realname/realname_page.dart';
-import '../pages/profile/profile_page.dart';
-import '../pages/profile/security_center_page.dart';
+import '../pages/cart/cart_page.dart';
+import '../pages/dashboard/dashboard_page.dart';
+import '../pages/home/main_layout.dart';
 import '../pages/more/more_page.dart';
 import '../pages/notifications/notifications_page.dart';
-import '../pages/api_keys/api_keys_page.dart';
-import '../../core/navigation/app_navigator.dart';
+import '../pages/orders/orders_list_page.dart';
+import '../pages/profile/profile_page.dart';
+import '../pages/profile/security_center_page.dart';
+import '../pages/realname/realname_page.dart';
+import '../pages/tickets/ticket_detail_page.dart';
+import '../pages/tickets/tickets_list_page.dart';
+import '../pages/vps/vps_detail_page.dart';
+import '../pages/vps/vps_list_page.dart';
 import '../providers/auth_provider.dart';
 
 /// 路由配置 Provider
 final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authProvider);
+  final isAuthenticated = ref.watch(
+    authProvider.select((s) => s.isAuthenticated),
+  );
 
   return GoRouter(
     navigatorKey: AppNavigator.navigatorKey,
     initialLocation: '/login',
     redirect: (context, state) {
-      final isAuthenticated = authState.isAuthenticated;
       final publicRoutes = <String>{'/login', '/register', '/forgot-password'};
       final location = state.matchedLocation;
       final isPublicRoute = publicRoutes.contains(location);
@@ -46,7 +48,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       if (isAuthenticated && isPublicRoute) {
         final redirect = state.uri.queryParameters['redirect'];
         if (redirect != null && redirect.isNotEmpty) {
-          return Uri.decodeComponent(redirect);
+          if (redirect == '/console' || redirect.startsWith('/console/'))
+            return redirect;
         }
         return '/console';
       }
@@ -84,8 +87,13 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/console/vps',
             name: 'vps_list',
-            pageBuilder: (context, state) =>
-                MaterialPage(key: state.pageKey, child: const VpsListPage()),
+            pageBuilder: (context, state) => MaterialPage(
+              key: state.pageKey,
+              child: VpsListPage(
+                key: ValueKey(state.uri.toString()),
+                initialStatus: state.uri.queryParameters['status'] ?? '',
+              ),
+            ),
           ),
           GoRoute(
             path: '/console/vps/:id',
@@ -113,8 +121,13 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/console/orders',
             name: 'orders',
-            pageBuilder: (context, state) =>
-                MaterialPage(key: state.pageKey, child: const OrdersListPage()),
+            pageBuilder: (context, state) => MaterialPage(
+              key: state.pageKey,
+              child: OrdersListPage(
+                key: ValueKey(state.uri.toString()),
+                initialStatus: state.uri.queryParameters['status'] ?? '',
+              ),
+            ),
           ),
           GoRoute(
             path: '/console/orders/:id',
@@ -130,15 +143,26 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/console/billing',
             name: 'billing',
-            pageBuilder: (context, state) =>
-                MaterialPage(key: state.pageKey, child: const BillingPage()),
+            pageBuilder: (context, state) => MaterialPage(
+              key: state.pageKey,
+              child: BillingPage(
+                key: ValueKey(state.uri.toString()),
+                initialTab: state.uri.queryParameters['tab'] ?? 'ledger',
+              ),
+            ),
           ),
           GoRoute(
             path: '/console/tickets',
             name: 'tickets',
             pageBuilder: (context, state) => MaterialPage(
               key: state.pageKey,
-              child: const TicketsListPage(),
+              child: TicketsListPage(
+                key: ValueKey(state.uri.toString()),
+                initialStatus: state.uri.queryParameters['status'] ?? '',
+                create:
+                    state.uri.queryParameters['new'] == '1' ||
+                    state.uri.queryParameters.containsKey('vps'),
+              ),
             ),
           ),
           GoRoute(
