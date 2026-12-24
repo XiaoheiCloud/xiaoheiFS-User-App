@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../../core/config/api_config.dart';
 import '../../../core/constants/app_colors.dart';
@@ -11,8 +10,6 @@ import '../../../core/constants/app_strings.dart';
 import '../../../core/constants/input_limits.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/storage_service.dart';
-import '../../../core/update/update_service.dart';
-import '../../../core/utils/platform_utils.dart';
 import '../../../core/utils/validators.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/site_provider.dart';
@@ -49,8 +46,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   GeeTestResult _geetestResult = GeeTestResult.empty;
 
   late final ProviderSubscription<AuthState> _authSubscription;
-  static bool _hasCheckedUpdateInThisLaunch = false;
-  final UpdateService _updateService = UpdateService();
 
   @override
   void initState() {
@@ -73,7 +68,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       }
       _loadAuthSettings();
     });
-    _checkAppUpdateIfNeeded();
   }
 
   @override
@@ -85,68 +79,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     _apiUrlController.dispose();
     _captchaController.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkAppUpdateIfNeeded() async {
-    if (_hasCheckedUpdateInThisLaunch) return;
-    _hasCheckedUpdateInThisLaunch = true;
-
-    final platform = getPlatformUtils();
-    if (!platform.isAndroid) return;
-
-    try {
-      final info = await PackageInfo.fromPlatform();
-      final buildNumber = int.tryParse(info.buildNumber) ?? 0;
-      final update = await _updateService.checkForUpdate(
-        packageName: info.packageName,
-        versionCode: buildNumber,
-      );
-      if (!mounted || update == null || !update.hasUpdate) return;
-      await _showUpdateDialog(update);
-    } catch (_) {
-      // Keep login flow unaffected if update check fails.
-    }
-  }
-
-  Future<void> _showUpdateDialog(AppUpdateInfo update) async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: !update.forceUpdate,
-      builder: (context) {
-        return PopScope(
-          canPop: !update.forceUpdate,
-          child: AlertDialog(
-            title: Text('发现新版本 V${update.latestVersion}'),
-            content: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('版本号: ${update.latestVersionCode}'),
-                  const SizedBox(height: 10),
-                  const Text('更新说明:'),
-                  const SizedBox(height: 6),
-                  Text(update.changelog.isEmpty ? '暂无更新说明' : update.changelog),
-                ],
-              ),
-            ),
-            actions: [
-              if (!update.forceUpdate)
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('稍后'),
-                ),
-              FilledButton(
-                onPressed: () async {
-                  await _updateService.openUpdateLink(update.apkUrl);
-                },
-                child: Text(update.forceUpdate ? '立即更新(必需)' : '立即更新'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   Future<void> _loadAuthSettings() async {

@@ -1,3 +1,4 @@
+import 'package:app_updater/app_updater.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -32,6 +33,14 @@ class MyApp extends ConsumerWidget {
     return MaterialApp.router(
       title: '云享互联',
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => UpdateGate(
+        spec: const UpdateSpec(
+          'xiaoheifs-user',
+          'XiaoheiCloud/xiaoheiFS-User-App',
+          'vqdPp8tNCOqSxz4L8sbf+rsN39q7ppGGjvNy2mTwVSA=',
+        ),
+        child: child!,
+      ),
       scaffoldMessengerKey: AppNavigator.messengerKey,
       theme: consoleTheme(Brightness.light),
       darkTheme: consoleTheme(Brightness.dark),

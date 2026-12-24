@@ -1,3 +1,4 @@
+import 'package:app_updater/app_updater.dart';
 import '../../widgets/common/desk.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -105,6 +106,8 @@ class _MorePageState extends ConsumerState<MorePage> {
             title: '安全中心',
             route: '/console/profile/security',
           ),
+          const SizedBox(height: 8),
+          const UpdateTile(),
           const SizedBox(height: 8),
           _buildLogoutItem(context, ref),
         ],
