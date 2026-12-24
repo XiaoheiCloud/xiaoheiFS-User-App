@@ -1,3 +1,4 @@
+import 'package:app_updater/app_updater.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -284,6 +285,7 @@ class ProfilePage extends ConsumerWidget {
                     '管理密钥',
                     route: '/console/api-keys',
                   ),
+                  const UpdateTile(),
                 ],
               ),
             ),
