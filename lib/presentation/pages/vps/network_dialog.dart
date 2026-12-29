@@ -1,3 +1,4 @@
+import '../../../core/utils/instance_policy.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,7 +32,14 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
   @override
   void initState() {
     super.initState();
-    if (!widget.firewall) search('');
+    if (!widget.firewall) {
+      protocol =
+          mappingProtocols(
+            ref.read(vpsDetailProvider).detail ?? {},
+          ).firstOrNull ??
+          '';
+      search('');
+    }
   }
 
   @override
@@ -76,8 +84,12 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
       if (port.trim().isEmpty || ip.trim().isEmpty) problem = '请输入端口和 IP 地址';
       if (!valid(priority)) problem = '优先级应在 1–65535 之间';
     } else {
-      if (!valid(internal)) problem = '请输入 1–65535 之间的内网端口';
-      if (external.text.isNotEmpty && !valid(external.text))
+      final row = ref.read(vpsDetailProvider).detail ?? {};
+      final allowed = mappingProtocols(row);
+      if (protocol.isEmpty ? allowed.isNotEmpty : !allowed.contains(protocol))
+        problem = '可用协议已变化，请重新打开添加窗口';
+      if (!validPort(internal.trim())) problem = '请输入 1–65535 之间的内网端口';
+      if (external.text.trim().isNotEmpty && !validPort(external.text.trim()))
         problem = '外网端口应在 1–65535 之间，或留空';
     }
     setState(() {
@@ -100,7 +112,8 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
         await repo.addPortMapping(widget.id, {
           'name': name.trim(),
           'sport': external.text.trim(),
-          'dport': int.parse(internal),
+          'dport': int.parse(internal.trim()),
+          if (protocol.isNotEmpty) 'protocol': protocol,
         });
       }
       if (mounted) Navigator.pop(context, true);
@@ -130,9 +143,13 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
   );
   @override
   Widget build(BuildContext context) {
+    final protocols = mappingProtocols(
+      ref.watch(vpsDetailProvider).detail ?? {},
+    );
     final digits = [
-      FilteringTextInputFormatter.digitsOnly,
-      LengthLimitingTextInputFormatter(5),
+      TextInputFormatter.withFunction(
+        (old, next) => RegExp(r'^\d{0,5}$').hasMatch(next.text) ? next : old,
+      ),
     ];
     const gap = SizedBox(height: 14);
     return ConsoleDialog(
@@ -198,6 +215,23 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
               ),
             ]
           : [
+              if (protocols.isNotEmpty) ...[
+                const FieldTitle('协议'),
+                DropdownButtonFormField<String>(
+                  key: ValueKey(protocols.join(',')),
+                  initialValue: protocols.contains(protocol) ? protocol : null,
+                  isExpanded: true,
+                  items: [
+                    for (final v in protocols)
+                      DropdownMenuItem(
+                        value: v,
+                        child: Text(v.toUpperCase().replaceAll('+', ' + ')),
+                      ),
+                  ],
+                  onChanged: busy ? null : (v) => protocol = v ?? '',
+                ),
+                gap,
+              ],
               const FieldTitle('服务名称'),
               TextField(
                 maxLength: 100,

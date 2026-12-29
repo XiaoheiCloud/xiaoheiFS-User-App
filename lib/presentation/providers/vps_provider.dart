@@ -1,3 +1,5 @@
+import '../../core/utils/instance_policy.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding, AppLifecycleState;
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -99,20 +101,25 @@ class VpsListNotifier extends StateNotifier<VpsListState> {
   DateTime? _lastFetchedAt;
   final Duration _cacheTtl = const Duration(seconds: 30);
 
-  Future<void> fetch({bool force = false}) async {
+  int _revision = 0;
+  Future<void> fetch({bool force = false, bool silent = false}) async {
+    if (silent && state.loading) return;
     if (!force &&
         state.items.isNotEmpty &&
         _lastFetchedAt != null &&
         DateTime.now().difference(_lastFetchedAt!) < _cacheTtl) {
       return;
     }
-    state = state.copyWith(loading: true, error: null);
+    final revision = ++_revision;
+    if (!silent) state = state.copyWith(loading: true);
     try {
       final items = await _repo.listVps();
+      if (!mounted || revision != _revision) return;
       _lastFetchedAt = DateTime.now();
       state = state.copyWith(loading: false, items: items);
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (mounted && revision == _revision && !silent)
+        state = state.copyWith(loading: false, error: e.toString());
     }
   }
 
@@ -149,6 +156,7 @@ class VpsDetailNotifier extends StateNotifier<VpsDetailState> {
   void applyMonitorUpdate(Map<String, dynamic> data) {
     if (state.detail == null) return;
     final next = Map<String, dynamic>.from(state.detail!);
+    next['upstream_notice'] = data['upstream_notice'];
     if (data['status'] != null) next['status'] = data['status'];
     if (data['automation_state'] != null) {
       next['automation_state'] = data['automation_state'];
@@ -161,13 +169,13 @@ class VpsDetailNotifier extends StateNotifier<VpsDetailState> {
 
 class VpsMonitorSeries {
   final List<String> labels;
-  final List<double> values;
+  final List<double?> values;
 
   const VpsMonitorSeries({this.labels = const [], this.values = const []});
 
-  VpsMonitorSeries push(double value, {int maxPoints = 20}) {
+  VpsMonitorSeries push(double? value, {int maxPoints = 20}) {
     final nextLabels = List<String>.from(labels);
-    final nextValues = List<double>.from(values);
+    final nextValues = List<double?>.from(values);
     nextLabels.add(DateFormat.Hms().format(DateTime.now()));
     nextValues.add(value);
     if (nextLabels.length > maxPoints) {
@@ -253,7 +261,23 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
     _timer = null;
   }
 
+  bool _checking = false;
   Future<void> fetchOnce({bool silent = false}) async {
+    if (_checking ||
+        !mounted ||
+        (silent &&
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed))
+      return;
+    _checking = true;
+    try {
+      await _fetch(silent);
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _fetch(bool silent) async {
     final token = StorageService.instance.getAccessToken();
     if (token == null || token.isEmpty) {
       stopPolling();
@@ -274,47 +298,38 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
       final latestId = latest?['id'] ?? latest?['ID'];
       if (latestId != null && latestId.toString() != _id.toString()) return;
       _ref.read(vpsDetailProvider.notifier).applyMonitorUpdate(data);
-      if (data['monitor_error'] != null &&
-          data['monitor_error'] != false &&
-          data['monitor_error'] != '') {
-        state = state.copyWith(loading: false, error: '监控数据暂不可用');
-        return;
-      }
-      final cpu = double.tryParse('${data['cpu']}');
-      final memory = double.tryParse('${data['memory']}');
-      final storage = double.tryParse('${data['storage']}');
-      if (cpu == null || memory == null || !cpu.isFinite || !memory.isFinite) {
-        state = state.copyWith(loading: false, error: '监控数据不完整');
-        return;
-      }
-
-      final trafficIn =
-          _toDouble(
-            data['bytes_in'] ??
-                data['in_bytes'] ??
-                data['rx_bytes'] ??
-                data['in'],
-          ) *
-          8 /
-          1000000;
-      final trafficOut =
-          _toDouble(
-            data['bytes_out'] ??
-                data['out_bytes'] ??
-                data['tx_bytes'] ??
-                data['out'],
-          ) *
-          8 /
-          1000000;
-      if (!mounted) return;
+      final cpu = sample(data['cpu']),
+          memory = sample(data['memory']),
+          storage = sample(data['storage']);
+      final trafficIn = sample(
+        data['bytes_in'] ?? data['in_bytes'] ?? data['rx_bytes'] ?? data['in'],
+        traffic: true,
+      );
+      final trafficOut = sample(
+        data['bytes_out'] ??
+            data['out_bytes'] ??
+            data['tx_bytes'] ??
+            data['out'],
+        traffic: true,
+      );
+      final missing = [
+        cpu,
+        memory,
+        storage,
+        trafficIn,
+        trafficOut,
+      ].every((v) => v == null);
+      final message = data['monitor_error'];
       state = state.copyWith(
         loading: false,
-        error: null,
+        error: message is String && message.isNotEmpty
+            ? message
+            : missing
+            ? '监控数据暂不可用'
+            : null,
         cpu: state.cpu.push(cpu),
         memory: state.memory.push(memory),
-        storage: storage != null && storage.isFinite
-            ? state.storage.push(storage)
-            : state.storage,
+        storage: state.storage.push(storage),
         trafficIn: state.trafficIn.push(trafficIn),
         trafficOut: state.trafficOut.push(trafficOut),
       );
@@ -330,12 +345,6 @@ class VpsMonitorNotifier extends StateNotifier<VpsMonitorState> {
         state = state.copyWith(loading: false, error: e.toString());
       }
     }
-  }
-
-  double _toDouble(dynamic value) {
-    if (value == null) return 0;
-    if (value is num) return value.toDouble();
-    return double.tryParse(value.toString()) ?? 0;
   }
 
   @override

@@ -47,7 +47,10 @@ class VpsRepository {
   Future<void> reboot(int id) async => _dio.post(ApiEndpoints.vpsReboot(id));
 
   Future<Map<String, dynamic>> getMonitor(int id) async {
-    final response = await _dio.get(ApiEndpoints.vpsMonitor(id));
+    final response = await _dio.get(
+      ApiEndpoints.vpsMonitor(id),
+      options: Options(receiveTimeout: const Duration(seconds: 45)),
+    );
     return ensureMap(response.data);
   }
 
@@ -115,7 +118,10 @@ class VpsRepository {
   }
 
   Future<List<Map<String, dynamic>>> listPortMappings(int id) async {
-    final response = await _dio.get(ApiEndpoints.vpsPorts(id));
+    final response = await _dio.get(
+      ApiEndpoints.vpsPorts(id),
+      options: Options(receiveTimeout: const Duration(seconds: 45)),
+    );
     final data = ensureMap(response.data);
     final items = data['items'] ?? data['data'];
     if (items is List) return items.map((e) => ensureMap(e)).toList();
@@ -140,7 +146,11 @@ class VpsRepository {
   }
 
   Future<void> addPortMapping(int id, Map<String, dynamic> payload) async {
-    await _dio.post(ApiEndpoints.vpsPorts(id), data: payload);
+    await _dio.post(
+      ApiEndpoints.vpsPorts(id),
+      options: Options(receiveTimeout: const Duration(seconds: 45)),
+      data: payload,
+    );
   }
 
   Future<void> deletePortMapping(int id, int mappingId) async {

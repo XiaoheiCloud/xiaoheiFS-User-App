@@ -1,3 +1,4 @@
+import '../../../core/utils/instance_policy.dart';
 import 'renew_dialog.dart';
 import '../../widgets/common/console_dialog.dart';
 import '../../widgets/common/desk.dart';
@@ -469,6 +470,16 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                             StatusTag.vps(resolvedStatus),
                           ],
                         ),
+                        if ((detail['upstream_notice'] ?? '')
+                            .toString()
+                            .isNotEmpty)
+                          Text(
+                            detail['upstream_notice'].toString(),
+                            style: const TextStyle(
+                              color: Colors.deepOrange,
+                              fontSize: 12,
+                            ),
+                          ),
                         const SizedBox(height: 4),
                         InkWell(
                           onTap: () => _copyText('${widget.id}', '实例 ID'),
@@ -802,9 +813,9 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
       Color color, {
       double maximum = 100,
     }) {
-      final pct = series.values.isEmpty || maximum <= 0
+      final pct = series.values.lastOrNull == null || maximum <= 0
           ? null
-          : series.values.last * 100 / maximum;
+          : series.values.last! * 100 / maximum;
       return Expanded(
         child: Column(
           children: [
@@ -852,7 +863,9 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                       color: color,
                       width: 2,
                       margin: const EdgeInsets.symmetric(horizontal: .5),
-                      height: maximum <= 0
+                      height: v == null
+                          ? 0
+                          : maximum <= 0
                           ? 2
                           : (v / maximum * 28).clamp(2, 28),
                     ),
@@ -984,11 +997,14 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
         title: title,
         caption: unit,
         action: Text(
-          series.values.isEmpty ? '—' : series.values.last.toStringAsFixed(2),
+          series.values.lastOrNull?.toStringAsFixed(2) ?? '未上报',
           style: TextStyle(color: color),
         ),
-        child: series.values.isEmpty
-            ? const SizedBox(height: 120, child: Center(child: Text('暂无监控数据')))
+        child: series.values.whereType<double>().isEmpty
+            ? const SizedBox(
+                height: 120,
+                child: Center(child: Text('上游未上报这项指标')),
+              )
             : LineChart(
                 values: series.values,
                 labels: series.labels,
@@ -1144,7 +1160,12 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                     child: ListTile(
                       title: Text('${item['name'] == '' ? '-' : item['name']}'),
                       subtitle: Text(
-                        '外部地址: $external -> 目标端口: ${item['dport'] == '' ? '-' : item['dport']}',
+                        '外网地址  $external\n内网端口  ${item['dport'] == '' ? '-' : item['dport']}'
+                        "${item['protocol'] != ''
+                            ? '   ·   ${item['protocol'].toString().toUpperCase()}'
+                            : mappingProtocols(ref.read(vpsDetailProvider).detail ?? {}).isEmpty
+                            ? ''
+                            : '   ·   协议未上报'}",
                       ),
                       trailing: IconButton(
                         icon: Icon(
@@ -1721,6 +1742,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
     return {
       'id': item['id'] ?? item['ID'] ?? item['port_id'] ?? item['PortID'],
       'name': _sanitizeValue(item['name'] ?? item['Name'] ?? item['remark']),
+      'protocol': _sanitizeValue(item['protocol'] ?? item['Protocol']),
       'sport': _sanitizeValue(
         item['sport'] ??
             item['Sport'] ??
@@ -1742,10 +1764,11 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
   String _formatPortExternal(Map<String, dynamic> record) {
     final host = _sanitizeValue(record['api_url']);
     final port = _sanitizeValue(record['sport']);
-    if (host.isEmpty && port.isEmpty) return '-';
-    if (host.isEmpty) return port;
-    if (port.isEmpty) return host;
-    return '$host:$port';
+    return mappedAddress(
+      host,
+      instanceIp(ref.read(vpsDetailProvider).detail ?? {}),
+      port,
+    );
   }
 
   Map<String, dynamic> _normalizeSnapshotItem(Map<String, dynamic> item) {
@@ -1968,30 +1991,14 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
         planGroup['add_disk_step'],
         2000,
       );
-      var diskMin = _toInt(diskBase['min']);
-      var impossible = false;
-      if (diskBase['disabled'] != true && targetPkg != null) {
-        final required = math.max(
-          0,
-          currentDiskGb - _toInt(targetPkg['disk_gb'] ?? targetPkg['DiskGB']),
-        );
-        diskMin = math.max(diskMin, required);
-      } else if (diskBase['disabled'] == true && targetPkg != null) {
-        impossible =
-            _toInt(targetPkg['disk_gb'] ?? targetPkg['DiskGB']) < currentDiskGb;
-      }
-      final disk = <String, dynamic>{
-        'disabled': diskBase['disabled'] == true,
-        'min': diskBase['disabled'] == true ? 0 : diskMin,
-        'max': _toInt(diskBase['max']),
-        'step': _toInt(diskBase['step']),
-        'impossible': impossible,
-      };
-      if (disk['disabled'] != true &&
-          _toInt(disk['min']) > _toInt(disk['max'])) {
-        disk['impossible'] = true;
-        disk['max'] = disk['min'];
-      }
+      final disk = diskPolicy(
+        detail,
+        diskBase,
+        currentDiskGb,
+        targetPkg == null
+            ? currentDiskGb
+            : _toInt(targetPkg['disk_gb'] ?? targetPkg['DiskGB']),
+      );
       return {
         'add_cores': core,
         'add_mem_gb': mem,
@@ -2249,6 +2256,7 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
 
           final rules = addonRule(findPkg(targetPackageId));
           String helper(Map<String, dynamic> r) {
+            if (r['fixed'] == true) return '当前实例磁盘固定为 $currentDiskGb GB';
             if (r['disabled'] == true) return '当前线路不支持该附加项调整';
             return '范围 ${_toInt(r['min'])}-${_toInt(r['max'])}，步长 ${_toInt(r['step'])}';
           }
@@ -2427,7 +2435,9 @@ class _VpsDetailPageState extends ConsumerState<VpsDetailPage>
                   helperText: helper(rules['add_disk_gb']!),
                 ),
                 enabled:
-                    !resetAddons && rules['add_disk_gb']?['disabled'] != true,
+                    !resetAddons &&
+                    rules['add_disk_gb']?['fixed'] != true &&
+                    rules['add_disk_gb']?['disabled'] != true,
               ),
               const SizedBox(height: 12),
               TextField(

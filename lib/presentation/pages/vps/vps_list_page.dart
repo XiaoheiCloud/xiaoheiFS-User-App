@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'renew_dialog.dart';
 import '../../providers/catalog_provider.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +27,78 @@ class VpsListPage extends ConsumerStatefulWidget {
 }
 
 class _VpsListPageState extends ConsumerState<VpsListPage> {
+  Timer? _timer;
+  final _checked = <int, DateTime>{};
+  final _notices = <int, String>{};
+  bool _listing = false, _probing = false;
+  bool get _visible =>
+      mounted &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      TickerMode.of(context) &&
+      ModalRoute.of(context)?.isCurrent != false;
+
+  Future<void> _poll() async {
+    if (!_visible || _listing) return;
+    final state = ref.read(vpsListProvider);
+    if (state.loading) return;
+    final pending = state.items
+        .where(
+          (v) => [
+            'pending',
+            'provisioning',
+            'reinstalling',
+          ].contains(instanceStatus(v)),
+        )
+        .toList();
+    final ids = pending
+        .map((v) => int.tryParse("${v['id'] ?? v['ID']}"))
+        .toSet();
+    _checked.removeWhere((id, _) => !ids.contains(id));
+    _notices.removeWhere((id, _) => !ids.contains(id));
+    if (pending.isEmpty) return;
+    final now = DateTime.now();
+    if (!_probing) {
+      for (final v in pending) {
+        final created = DateTime.tryParse(
+          "${v['created_at'] ?? v['CreatedAt']}",
+        );
+        final id = int.tryParse("${v['id'] ?? v['ID']}");
+        if (id == null ||
+            instanceStatus(v) != 'provisioning' ||
+            created == null ||
+            now.difference(created).inSeconds < 90)
+          continue;
+        if (_checked[id] != null &&
+            now.difference(_checked[id]!).inSeconds < 60)
+          continue;
+        _checked[id] = now;
+        unawaited(_probe(id));
+        break;
+      }
+    }
+    _listing = true;
+    try {
+      await ref.read(vpsListProvider.notifier).fetch(force: true, silent: true);
+    } finally {
+      _listing = false;
+    }
+  }
+
+  Future<void> _probe(int id) async {
+    _probing = true;
+    try {
+      final data = await ref.read(vpsRepositoryProvider).getMonitor(id);
+      if (mounted && _checked.containsKey(id))
+        setState(
+          () => _notices[id] = data['upstream_notice']?.toString() ?? '',
+        );
+    } catch (_) {
+      // Keep the last notice on a transient upstream timeout.
+    } finally {
+      _probing = false;
+    }
+  }
+
   ProviderSubscription<RefreshEvent?>? _refreshSub;
   static const _tabs = {
     '': '全部',
@@ -36,6 +109,8 @@ class _VpsListPageState extends ConsumerState<VpsListPage> {
     'suspended': '已暂停',
     'locked': '已锁定',
     'provisioning': '开通中',
+    'pending': '待开通',
+    'reinstalling': '重装中',
   };
   late String _status = _tabs.containsKey(widget.initialStatus)
       ? widget.initialStatus
@@ -49,6 +124,7 @@ class _VpsListPageState extends ConsumerState<VpsListPage> {
   @override
   void initState() {
     super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _poll());
     Future.microtask(() {
       if (!mounted) return;
       ref.read(vpsListProvider.notifier).fetch();
@@ -66,6 +142,7 @@ class _VpsListPageState extends ConsumerState<VpsListPage> {
 
   @override
   void dispose() {
+    _timer?.cancel();
     _search.dispose();
     _refreshSub?.close();
     super.dispose();
@@ -415,6 +492,15 @@ class _VpsListPageState extends ConsumerState<VpsListPage> {
                         ),
                         const SizedBox(height: 3),
                         StatusTag.vps(instanceStatus(v)),
+                        if (instanceStatus(v) == 'provisioning' &&
+                            (_notices[int.tryParse('$id')] ?? '').isNotEmpty)
+                          Text(
+                            _notices[int.tryParse('$id')]!,
+                            style: const TextStyle(
+                              color: Colors.deepOrange,
+                              fontSize: 12,
+                            ),
+                          ),
                       ],
                     ),
                   ),

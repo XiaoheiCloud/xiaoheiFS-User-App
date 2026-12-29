@@ -5,7 +5,7 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_strings.dart';
 
 class LineChart extends StatefulWidget {
-  final List<double> values;
+  final List<double?> values;
   final List<String> labels;
   final Color lineColor;
   final double height;
@@ -30,12 +30,14 @@ class _LineChartState extends State<LineChart> {
   @override
   void didUpdateWidget(covariant LineChart oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final dataChanged = oldWidget.values != widget.values || oldWidget.labels != widget.labels;
+    final dataChanged =
+        oldWidget.values != widget.values || oldWidget.labels != widget.labels;
     if (dataChanged) {
       _selectedIndex = null;
       return;
     }
-    if (widget.values.isEmpty || (_selectedIndex != null && _selectedIndex! >= widget.values.length)) {
+    if (widget.values.whereType<double>().isEmpty ||
+        (_selectedIndex != null && _selectedIndex! >= widget.values.length)) {
       _selectedIndex = null;
     }
   }
@@ -44,10 +46,13 @@ class _LineChartState extends State<LineChart> {
     const padding = EdgeInsets.fromLTRB(8, 12, 8, 20);
     final chartWidth = size.width - padding.left - padding.right;
     final chartHeight = size.height - padding.top - padding.bottom;
-    if (widget.values.isEmpty || chartWidth <= 0 || chartHeight <= 0) return const [];
+    if (widget.values.whereType<double>().isEmpty ||
+        chartWidth <= 0 ||
+        chartHeight <= 0)
+      return const [];
 
-    var minValue = widget.values.reduce(min);
-    var maxValue = widget.values.reduce(max);
+    var minValue = widget.values.whereType<double>().reduce(min);
+    var maxValue = widget.values.whereType<double>().reduce(max);
     if (minValue == maxValue) {
       minValue -= 1;
       maxValue += 1;
@@ -55,8 +60,10 @@ class _LineChartState extends State<LineChart> {
 
     final points = <Offset>[];
     for (var i = 0; i < widget.values.length; i++) {
-      final dx = padding.left + (chartWidth * i / max(1, widget.values.length - 1));
-      final normalized = (widget.values[i] - minValue) / (maxValue - minValue);
+      final dx =
+          padding.left + (chartWidth * i / max(1, widget.values.length - 1));
+      final normalized =
+          ((widget.values[i] ?? minValue) - minValue) / (maxValue - minValue);
       final dy = padding.top + (1 - normalized) * chartHeight;
       points.add(Offset(dx, dy));
     }
@@ -69,6 +76,7 @@ class _LineChartState extends State<LineChart> {
     var nearestIndex = 0;
     var nearestDistance = double.infinity;
     for (var i = 0; i < points.length; i++) {
+      if (widget.values[i] == null) continue;
       final distance = (points[i] - localPosition).distanceSquared;
       if (distance < nearestDistance) {
         nearestDistance = distance;
@@ -79,7 +87,9 @@ class _LineChartState extends State<LineChart> {
   }
 
   void _handleTapDown(TapDownDetails details, BoxConstraints constraints) {
-    if (!widget.enablePointSelection || widget.values.isEmpty) return;
+    if (!widget.enablePointSelection ||
+        widget.values.whereType<double>().isEmpty)
+      return;
     final size = Size(constraints.maxWidth, widget.height);
     final index = _pickNearestIndex(details.localPosition, size);
     setState(() => _selectedIndex = index);
@@ -87,7 +97,7 @@ class _LineChartState extends State<LineChart> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.values.isEmpty) {
+    if (widget.values.whereType<double>().isEmpty) {
       return SizedBox(
         height: widget.height,
         child: const Center(child: Text(AppStrings.noData)),
@@ -104,8 +114,12 @@ class _LineChartState extends State<LineChart> {
               values: widget.values,
               labels: widget.labels,
               lineColor: widget.lineColor,
-              textColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
-              selectedIndex: widget.enablePointSelection ? _selectedIndex : null,
+              textColor: Theme.of(
+                context,
+              ).colorScheme.onSurface.withValues(alpha: 0.7),
+              selectedIndex: widget.enablePointSelection
+                  ? _selectedIndex
+                  : null,
             ),
           ),
         );
@@ -132,7 +146,7 @@ class _LineChartState extends State<LineChart> {
 }
 
 class _LineChartPainter extends CustomPainter {
-  final List<double> values;
+  final List<double?> values;
   final List<String> labels;
   final Color lineColor;
   final Color textColor;
@@ -153,8 +167,8 @@ class _LineChartPainter extends CustomPainter {
     final chartHeight = size.height - padding.top - padding.bottom;
     if (chartWidth <= 0 || chartHeight <= 0) return;
 
-    double minValue = values.reduce(min);
-    double maxValue = values.reduce(max);
+    double minValue = values.whereType<double>().reduce(min);
+    double maxValue = values.whereType<double>().reduce(max);
     if (minValue == maxValue) {
       minValue -= 1;
       maxValue += 1;
@@ -163,7 +177,8 @@ class _LineChartPainter extends CustomPainter {
     final points = <Offset>[];
     for (var i = 0; i < values.length; i++) {
       final dx = padding.left + (chartWidth * i / max(1, values.length - 1));
-      final normalized = (values[i] - minValue) / (maxValue - minValue);
+      final normalized =
+          ((values[i] ?? minValue) - minValue) / (maxValue - minValue);
       final dy = padding.top + (1 - normalized) * chartHeight;
       points.add(Offset(dx, dy));
     }
@@ -195,7 +210,8 @@ class _LineChartPainter extends CustomPainter {
 
     final path = Path();
     for (var i = 0; i < points.length; i++) {
-      if (i == 0) {
+      if (values[i] == null) continue;
+      if (i == 0 || values[i - 1] == null) {
         path.moveTo(points[i].dx, points[i].dy);
       } else {
         path.lineTo(points[i].dx, points[i].dy);
@@ -207,20 +223,27 @@ class _LineChartPainter extends CustomPainter {
       ..lineTo(points.first.dx, padding.top + chartHeight)
       ..close();
 
-    canvas.drawPath(fillPath, fillPaint);
+    if (!values.contains(null)) canvas.drawPath(fillPath, fillPaint);
     canvas.drawPath(path, linePaint);
 
     final dotPaint = Paint()..color = lineColor;
-    for (final point in points) {
-      canvas.drawCircle(point, 3, dotPaint);
+    for (var i = 0; i < points.length; i++) {
+      if (values[i] == null) continue;
+      canvas.drawCircle(points[i], 3, dotPaint);
     }
 
-    if (selectedIndex != null && selectedIndex! >= 0 && selectedIndex! < points.length) {
+    if (selectedIndex != null &&
+        selectedIndex! >= 0 &&
+        selectedIndex! < points.length) {
       final selectedPoint = points[selectedIndex!];
-      final selectedValue = values[selectedIndex!];
-      final selectedLabel = selectedIndex! < labels.length ? labels[selectedIndex!] : '';
+      final selectedValue = values[selectedIndex!]!;
+      final selectedLabel = selectedIndex! < labels.length
+          ? labels[selectedIndex!]
+          : '';
       final valueText = selectedValue.toStringAsFixed(2);
-      final tooltipText = selectedLabel.isEmpty ? valueText : '$selectedLabel  $valueText';
+      final tooltipText = selectedLabel.isEmpty
+          ? valueText
+          : '$selectedLabel  $valueText';
 
       final guidePaint = Paint()
         ..color = lineColor.withValues(alpha: 0.25)
@@ -233,11 +256,7 @@ class _LineChartPainter extends CustomPainter {
 
       final selectedDotPaint = Paint()..color = lineColor;
       canvas.drawCircle(selectedPoint, 5, selectedDotPaint);
-      canvas.drawCircle(
-        selectedPoint,
-        2.3,
-        Paint()..color = Colors.white,
-      );
+      canvas.drawCircle(selectedPoint, 2.3, Paint()..color = Colors.white);
 
       final textPainter = TextPainter(
         text: TextSpan(
@@ -270,11 +289,18 @@ class _LineChartPainter extends CustomPainter {
         rect,
         Paint()..color = AppColors.gray900.withValues(alpha: 0.9),
       );
-      textPainter.paint(canvas, Offset(left + tooltipPadding.left, top + tooltipPadding.top));
+      textPainter.paint(
+        canvas,
+        Offset(left + tooltipPadding.left, top + tooltipPadding.top),
+      );
     }
 
     if (labels.isNotEmpty) {
-      _drawLabel(canvas, labels.first, Offset(padding.left, padding.top + chartHeight + 4));
+      _drawLabel(
+        canvas,
+        labels.first,
+        Offset(padding.left, padding.top + chartHeight + 4),
+      );
       if (labels.length > 1) {
         _drawLabel(
           canvas,
